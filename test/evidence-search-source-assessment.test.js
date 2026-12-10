@@ -94,3 +94,31 @@ test('topic matching respects term boundaries and hyphen variants',()=>{
  assert.equal(topicMatch('JavaScript runs on an engine','Java').relevant,false);
  assert.equal(topicMatch('JavaScript is a single threaded language','JavaScript is a single-threaded language').relevant,true);
 });
+
+test('complete explicit classification with explanation corroborates across independent actual pages',()=>{
+ const claim='HTTP is a stateless protocol';
+ const p=compileQueryPlan({question:claim,result_mode:'COLLECT_ONLY',conditions:[{class:'CORE',field:'text',operator:'CONTAINS',expected_value:claim}]});
+ const a=candidate('mdn','developer.mozilla.org','HTTP is a stateless protocol , meaning that the server does not keep any session data between two requests, although the later addition of cookies adds state to some client-server interactions.');
+ const b=candidate('bunny','bunny.net','HTTP is also known as a stateless protocol because each connection between the client and web server is terminated after transacting. Cookies can retain session information.');
+ const r=assess([a,b],p);
+ assert.deepEqual(r.accepted_candidate_ids,['bunny','mdn']);
+ assert.equal(r.conditions[0].status,'MULTIPLE_SOURCE_AGREEMENT');
+ assert.deepEqual(r.conditions[0].supporting_candidate_ids,['bunny','mdn']);
+ assert.equal(r.semantic_truth_confirmed,false);
+ for(const text of [
+  'It is false that HTTP is a stateless protocol.',
+  'HTTP is a stateless protocol?',
+  'HTTP is a stateless protocol only if configured in a particular way.',
+  'HTTP is a stateless protocol because this description is misleading.',
+  'HTTP is also known as a stateless protocol because',
+  'HTTP is a stateless protocol because it is not a stateless protocol.'
+ ]){
+  const c=candidate('other','other.example',text,{title:claim});
+  assert.deepEqual(assess([a,c],p).accepted_candidate_ids,[],text);
+ }
+ const counter=candidate('counter','counter.example','HTTP is not a stateless protocol. The writer disputes the classification.');
+ const conflict=assess([a,b,counter],p);
+ assert.equal(conflict.conditions[0].status,'CONFLICT');
+ assert.deepEqual(conflict.conditions[0].contradicting_candidate_ids,['counter']);
+ assert.deepEqual(conflict.accepted_candidate_ids,[]);
+});

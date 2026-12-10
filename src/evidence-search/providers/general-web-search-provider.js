@@ -218,7 +218,17 @@ async function publicPageGet(rawUrl, options = {}) {
   throw new Error('unreachable general web redirect state');
 }
 
-function extractPageRecord(response) {
+// Preserve paragraph boundaries in collection evidence. Headings are metadata,
+ // not standalone publisher assertions. Do not concatenate them with prose.
+function stripCollectionHtml(value) {
+  const body=String(value||'').replace(/<(head|nav|h[1-6]|script|style|noscript|template|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,'\n')
+    .replace(/<!--[\s\S]*?-->/g,' ')
+    .replace(/<\/?(?:p|div|section|article|main|li|br|hr|blockquote|td|tr|dt|dd)\b[^>]*>/gi,'\n')
+    .replace(/<[^>]+>/g,' ');
+  return decodeHtml(body).split(/\r?\n/).map(line=>line.replace(/\s+/g,' ').trim()).filter(Boolean).join('\n');
+}
+
+function extractPageRecord(response, collectionOnly=false) {
   if (!response || response.status < 200 || response.status >= 300) return null;
   const contentType = String(response.headers?.['content-type'] || '').toLowerCase();
   if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml') && !contentType.includes('text/plain')) return null;
@@ -226,9 +236,10 @@ function extractPageRecord(response) {
   const titleMatch = raw.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
   const title = stripHtml(titleMatch?.[1] || '').slice(0, 600);
   const main = raw.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] || raw;
-  const text = stripHtml(main).slice(0, 12_000);
+  const fullText=collectionOnly?(contentType.includes('text/plain')?String(main).trim():stripCollectionHtml(main)):stripHtml(main);
+  const text=fullText.slice(0,12_000);
   if (text.length < 80) return null;
-  return Object.freeze({ title: title || response.url, text, content_type: contentType });
+  return Object.freeze({ title: title || response.url, text, content_type: contentType, excerpt_truncated:fullText.length>text.length });
 }
 
 function safeErrorCode(error, fallback) {
@@ -434,7 +445,8 @@ function createGeneralWebSearchProvider(options = {}) {
               pageCache.set(item.url, pending);
             }
             const response = await pending;
-            const record = extractPageRecord(response);
+            const collectionOnly=plan.result_mode==='COLLECT_ONLY';
+            const record = extractPageRecord(response,collectionOnly);
             if (!record) {
               const status = Number(response?.status || 0);
               throw Object.assign(new Error('destination page is not usable'), { code: status >= 400 ? `GENERAL_WEB_PAGE_HTTP_${status}` : 'GENERAL_WEB_PAGE_CONTENT_INVALID' });
@@ -460,6 +472,7 @@ function createGeneralWebSearchProvider(options = {}) {
                 discovered_via: item.engine,
                 search_rank: item.rank,
                 fetched_actual_page: true,
+                ...(collectionOnly?{original_block_boundaries:true,excerpt_truncated:record.excerpt_truncated}:{}),
                 authority_classification: official ? 'VERIFIED_DOCUMENT_LOCATION' : 'UNCLASSIFIED',
                 search_result_used_as_evidence: false
               }),

@@ -169,3 +169,14 @@ test('discovery descriptions prioritize actual page fetch without becoming evide
  assert.doesNotMatch(result.candidates[0].excerpt,/DISCOVERY_METADATA_ONLY/);
  assert.equal(result.candidates[0].retrieval_trace.search_result_used_as_evidence,false);
 });
+
+test('collection original preserves paragraph boundaries but not heading-only assertions',async()=>{
+ const url='https://example.org/http';
+ const provider=createGeneralWebSearchProvider({searchGet:async()=>({status:200,headers:{},body:Buffer.from('<a class="result__a" href="'+url+'">HTTP documentation</a>')}),
+  pageGet:async()=>({url,status:200,headers:{'content-type':'text/html'},body:Buffer.from('<html><head><title>HTTP is a stateless protocol.</title></head><main><h2>HTTP is a stateless protocol.</h2><p>Publisher introduction discusses the transport.</p><p>HTTP is also known as a <strong>stateless protocol</strong> because requests can be processed independently.</p></main></html>')})});
+ const raw=await provider.search({result_mode:'COLLECT_ONLY',query_set:[{query_id:'q1',text:'HTTP is a stateless protocol'}]});
+ const normalized=normalizeProviderResult(raw,provider).candidates[0];
+ assert.equal(normalized.retrieval_trace.original_block_boundaries,true);
+ assert.match(normalized.excerpt,/transport\.\nHTTP is also known as a stateless protocol/);
+ assert.doesNotMatch(normalized.excerpt,/HTTP is a stateless protocol\./);
+});
