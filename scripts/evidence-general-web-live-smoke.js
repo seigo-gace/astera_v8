@@ -3,11 +3,15 @@
 const { createGeneralWebSearchProvider } = require('../src/evidence-search/providers/general-web-search-provider');
 const { normalizeProviderResult } = require('../src/evidence-search/evidence/normalizer');
 const { classifyOfficialDocument } = require('../src/evidence-search/providers/official-document-source');
+const { KbTargetRegistry } = require('../src/evidence-search/core/kb-target-registry');
+const { createPassTargetFallbackProvider } = require('../src/evidence-search/providers/pass-target-fallback-provider');
+const createEvidenceSearchModule = require('../src/evidence-search/module');
 
 (async () => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
+    const started = Date.now();
     const provider = createGeneralWebSearchProvider({ resultLimit: 4 });
     const raw = await provider.search({
       query_set: [{ query_id: 'live_general_1', text: 'Node.js official documentation event loop' }],
@@ -35,6 +39,7 @@ const { classifyOfficialDocument } = require('../src/evidence-search/providers/o
     console.log(JSON.stringify({
       status: 'FREE_GENERAL_WEB_LIVE_SEARCH_OK',
       provider_id: provider.provider_id,
+      duration_ms: Date.now() - started,
       candidate_count: candidates.length,
       coverage_state: raw.coverage_state,
       query_status: raw.query_results[0].retrieval_status,
@@ -44,6 +49,27 @@ const { classifyOfficialDocument } = require('../src/evidence-search/providers/o
   } finally {
     clearTimeout(timer);
   }
+  // Representative version-specific request; not a replay of the historical Lord request.
+  const registry = KbTargetRegistry.load();
+  const target = registry.targets.find(t => t.kb === 'Node.js API Documentation Search' && t.automatic_search_eligible);
+  if (!target) throw new Error('registered official Node target missing');
+  const official = createPassTargetFallbackProvider({ registry, target_ids:[target.target_id], limit:1 });
+  const general = createGeneralWebSearchProvider({ resultLimit:4 });
+  const requestId = 'live-node-versioned-' + Date.now();
+  const {result} = await createEvidenceSearchModule({providers:[official,general]}).execute({
+    schema_version:'astera.evidence-search.module-request.v1', operation:'SEARCH_EVIDENCE',
+    context:{request_id:requestId},
+    payload:{request_id:requestId, question:'Node.js v22.14.0 test runner node:test', domain_lens:{id:'G29'},
+      conditions:[{class:'CORE',field:'text',operator:'CONTAINS',expected_value:'node:test'},{class:'REQUIRED_CONTEXT',field:'version',operator:'EQ',expected_value:'22.14.0'}],
+      deadline_ms:20000,maximum_results:16}
+  });
+  const execution = result.provider_execution.initial.find(x => x.provider_id === official.provider_id);
+  const expected = 'https://nodejs.org/download/release/v22.14.0/docs/api/test.html';
+  const records = execution?.query_results?.flatMap(x => x.candidate_record_ids || []) || [];
+  console.log(JSON.stringify({status:'VERSIONED_NODE_LIVE_DIAGNOSTIC',request_id:requestId,duration_ms:result.duration_ms,quality:result.quality,final_status:result.status,adopted_count:result.evidence.length,route_execution:result.route_execution,provider_execution:result.provider_execution,query_execution:result.query_execution},null,2));
+  if (!records.includes(expected) || !result.route_execution.specialist_authoritative.attempted || !result.route_execution.general_current.attempted || result.route_execution.distinct_provider_count < 2) throw new Error('versioned official acquisition or dual-route execution failed');
+  if (result.status !== 'FINAL_VALID' && result.evidence.length !== 0) throw new Error('non-final evidence leaked');
+  console.log('VERSIONED_NODE_LIVE_ACQUISITION_OK');
 })().catch((error) => {
   console.error(error?.stack || error);
   process.exitCode = 1;

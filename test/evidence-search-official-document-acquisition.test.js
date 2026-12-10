@@ -52,3 +52,10 @@ test('mixed Japanese and technical query preserves terms',()=>{
   assert.match(plan.primary_query_set[0].text,/テストランナーの並列実行/);
   assert.match(plan.primary_query_set[0].text,/Node\.js 22/);
 });
+
+test('direct Node routing requires a Node-specific query and rejects ambiguous versions',async()=>{
+  assert.equal(nodeDocumentationRoute(target,'Python test runner'),null);
+  assert.equal(nodeDocumentationRoute(target,'--test'),null);
+  await assert.rejects(searchOneTarget(target,'Node.js v22.14 test runner',{},async()=>{throw Error('must not fetch');}),{code:'OFFICIAL_DOCUMENT_VERSION_AMBIGUOUS'});
+  await assert.rejects(searchOneTarget(target,'Node.js v22 and v24 test runner',{},async()=>{throw Error('must not fetch');}),{code:'OFFICIAL_DOCUMENT_VERSION_AMBIGUOUS'});
+});

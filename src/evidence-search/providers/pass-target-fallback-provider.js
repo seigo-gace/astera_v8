@@ -193,10 +193,11 @@ function createCandidate({ target, url, canonicalUrl, title, bodyText, query, pr
 }
 
 async function fetchPage(url, allowedHosts, context, transport) {
+  if (context.signal?.aborted || (Number.isFinite(context.deadline_at) && Date.now() >= context.deadline_at)) throw Object.assign(new Error('official retrieval deadline reached'), {code:'SOURCE_TIMEOUT'});
   const response = await transport(url, {
     allowedHosts: [...allowedHosts],
     maxBytes: 16 * 1024 * 1024,
-    timeoutMs: Math.max(1000, Math.min(12000, Number(context.remaining_ms?.() || 12000))),
+    timeoutMs: Math.max(1, Math.min(12000, Number(context.remaining_ms?.() || 12000))),
     signal: context.signal,
     headers: { Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5' }
   });
@@ -219,6 +220,7 @@ function resolveSeedUrl(target, query) {
 
 async function searchOneTarget(target, query, context, transport = secureGet, sharedSeedCache = null) {
   const direct = nodeDocumentationRoute(target, query);
+  if (direct?.error_code) throw Object.assign(new Error('ambiguous official document version'), { code: direct.error_code });
   if (direct) {
     const response = await fetchPage(direct.url, new Set(['nodejs.org']), context, transport);
     const raw = response.body.toString('utf8');
@@ -389,13 +391,14 @@ function createPassTargetFallbackProvider(options = {}) {
           completed_endpoint_count: state.completed
         });
       });
-      const complete = queryResults.filter((item) => item.retrieval_status !== 'RETRIEVAL_FAILED').length;
+      const complete = queryResults.filter((item) => item.retrieval_status !== 'RETRIEVAL_FAILED' && item.failure_codes.length === 0).length;
+      const hasCompletedEndpoint = queryResults.some((item) => item.completed_endpoint_count > 0);
       return Object.freeze({
-        coverage_state: complete === queryResults.length ? 'COMPLETE_FOR_QUERY_SCOPE' : complete ? 'PARTIAL_FOR_QUERY_SCOPE' : 'UNKNOWN',
+        coverage_state: complete === queryResults.length ? 'COMPLETE_FOR_QUERY_SCOPE' : hasCompletedEndpoint ? 'PARTIAL_FOR_QUERY_SCOPE' : 'UNKNOWN',
         candidates: Object.freeze(allCandidates),
         query_results: Object.freeze(queryResults),
         search_targets: Object.freeze(targets),
-        current_watermark: Object.freeze({ provider_id: providerId, completed_at: new Date().toISOString(), coverage_state: complete === queryResults.length ? 'COMPLETE' : complete ? 'PARTIAL' : 'UNKNOWN' }),
+        current_watermark: Object.freeze({ provider_id: providerId, completed_at: new Date().toISOString(), coverage_state: complete === queryResults.length ? 'COMPLETE' : hasCompletedEndpoint ? 'PARTIAL' : 'UNKNOWN' }),
         usage: Object.freeze({ requests, results: allCandidates.length, query_count: queryResults.length, target_count: targets.length, search_concurrency: Math.min(searchConcurrency, Math.max(1, jobs.length)), seed_cache_entries: seedCache.size }),
         failures: Object.freeze(failures)
       });

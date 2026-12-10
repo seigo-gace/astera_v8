@@ -21,10 +21,11 @@ function nodeDocumentationVersion(title) {
 function nodeDocumentationRoute(target, query) {
   if (target?.kb !== 'Node.js API Documentation Search' || target.host !== 'nodejs.org') return null;
   const text = String(query || '');
+  if (!/\b(?:node\.js|nodejs|node:test|node\s+v?\d+)\b/i.test(text)) return null;
   const topic = /\b(?:node:test|test runner|test-runner)\b|--test\b|テストランナー/i.test(text) ? 'test' : null;
   if (!topic) return null;
   const versions = [...new Set([...text.matchAll(/(?:\bnode(?:\.js|js)?\s*(?:version\s*)?v?|\bv)(\d{1,3}(?:\.\d+){0,2})(?:\.x)?\b/gi)].map(m => m[1]))];
-  if (versions.length > 1 || (versions[0] && versions[0].split('.').length === 2)) return null;
+  if (versions.length > 1 || (versions[0] && versions[0].split('.').length === 2)) return Object.freeze({ error_code: 'OFFICIAL_DOCUMENT_VERSION_AMBIGUOUS' });
   const version = versions[0] || null;
   const prefix = !version ? 'https://nodejs.org/api/' : version.includes('.')
     ? 'https://nodejs.org/download/release/v' + version + '/docs/api/'
