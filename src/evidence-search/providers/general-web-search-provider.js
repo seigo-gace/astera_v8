@@ -21,6 +21,7 @@ const SEARCH_ROUTES = Object.freeze([
 
 const SEARCH_HOSTS = new Set(['duckduckgo.com', 'www.duckduckgo.com', 'html.duckduckgo.com', 'lite.duckduckgo.com']);
 const MWMBL_HOST='api.mwmbl.org';
+const PURILI_HOST='puri.li';
 const MWMBL_SEARCH_URL='https://api.mwmbl.org/api/v2/search/';
 const MAX_SEARCH_BYTES = 900 * 1024;
 const MAX_PAGE_BYTES = 900 * 1024;
@@ -83,7 +84,7 @@ function normalizeResultUrl(rawHref) {
     try { parsed = new URL(uddg); } catch { return null; }
   }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  if (SEARCH_HOSTS.has(parsed.hostname.toLowerCase()) || parsed.hostname.toLowerCase()===MWMBL_HOST) return null;
+  if (SEARCH_HOSTS.has(parsed.hostname.toLowerCase()) || [MWMBL_HOST,PURILI_HOST].includes(parsed.hostname.toLowerCase())) return null;
   parsed.hash = '';
   return parsed.toString();
 }
@@ -120,7 +121,7 @@ function validateGeneralPageUrl(rawUrl) {
     error.code = 'GENERAL_WEB_URL_CREDENTIALS_FORBIDDEN';
     throw error;
   }
-  if (SEARCH_HOSTS.has(url.hostname.toLowerCase()) || url.hostname.toLowerCase()===MWMBL_HOST) {
+  if (SEARCH_HOSTS.has(url.hostname.toLowerCase()) || [MWMBL_HOST,PURILI_HOST].includes(url.hostname.toLowerCase())) {
     const error = new Error('search-engine result pages cannot be used as evidence');
     error.code = 'GENERAL_WEB_SEARCH_ENGINE_RESULT_FORBIDDEN';
     throw error;
@@ -324,11 +325,45 @@ function createMwmblDiscovery({transport=secureGet,now=Date.now,wait=ms=>new Pro
   };
 }
 const defaultMwmblDiscovery=createMwmblDiscovery();
+function createPuriliDiscovery(transport=secureGet){
+  let blockedUntil=0;
+  return async function(query,context={}){
+    const fail=code=>Object.assign(new Error(code),{code});
+    if(context.signal?.aborted)throw fail('SEARCH_CANCELLED');
+    if(Date.now()<blockedUntil)throw fail('PURILI_RATE_LIMIT');
+    const url=new URL('https://puri.li/api/search');url.searchParams.set('q',query);url.searchParams.set('page','1');url.searchParams.set('exact','1');
+    const response=await transport(url.toString(),{allowedHosts:[PURILI_HOST],maximumRedirects:0,maxBytes:MAX_SEARCH_BYTES,timeoutMs:Math.min(2200,Math.max(100,context.remaining_ms?.()||2200)),signal:context.signal,headers:{Accept:'application/json','User-Agent':'ASTERA-GeneralWebSearch/1.0'}});
+    if(response.status===429||response.status===503){const retry=Number(response.headers?.['retry-after']);blockedUntil=Date.now()+Math.max(60000,Number.isFinite(retry)?retry*1000:0);}
+    if(response.status!==200)throw fail('PURILI_HTTP_'+response.status);
+    let data;try{data=JSON.parse(response.body.toString('utf8'));}catch{throw fail('PURILI_RESPONSE_INVALID');}
+    if(!Array.isArray(data?.results))throw fail('PURILI_RESPONSE_INVALID');
+    const seen=new Set(),results=[];
+    for(const row of data.results){
+      if(typeof row?.url!=='string'||typeof row?.title!=='string')continue;
+      const url=normalizeResultUrl(row.url);if(!url||seen.has(url))continue;
+      const title=row.title.trim().slice(0,600);if(!title)continue;
+      seen.add(url);results.push(Object.freeze({engine:'PURILI_PUBLIC_API',url,title,rank:results.length+1}));
+      if(results.length>=12)break;
+    }
+    if(data.results.length&&!results.length)throw fail('PURILI_RESULTS_UNUSABLE');
+    return Object.freeze(results);
+  };
+}
+const defaultPuriliDiscovery=createPuriliDiscovery();
+function mergeDiscoveryResults(groups){
+  const seen=new Set(),merged=[];
+  const n=Math.max(0,...groups.map(g=>g.length));
+  for(let i=0;i<n;i++)for(const group of groups){
+    const row=group[i];if(!row||seen.has(row.url))continue;seen.add(row.url);merged.push(row);
+  }
+  return merged.slice(0,16);
+}
 
 function createGeneralWebSearchProvider(options = {}) {
   const searchGet = options.searchGet || secureGet;
   const pageGet = options.pageGet || publicPageGet;
   const mwmbl=options.mwmblGet?createMwmblDiscovery({transport:options.mwmblGet,now:options.now,wait:options.wait}):options.searchGet?null:defaultMwmblDiscovery;
+  const purili=options.puriliGet?createPuriliDiscovery(options.puriliGet):options.searchGet?null:defaultPuriliDiscovery;
   const resultLimit = Math.max(1, Math.min(8, Number(options.resultLimit || 4)));
   const queryConcurrency = Math.max(1, Math.min(4, Number(options.query_concurrency || process.env.ASTERA_GENERAL_WEB_QUERY_CONCURRENCY || 4)));
   return Object.freeze({
@@ -363,7 +398,10 @@ function createGeneralWebSearchProvider(options = {}) {
         try {
           if(context.signal?.aborted)throw Object.assign(new Error('search cancelled'),{code:'SEARCH_CANCELLED'});
           let discovered=[],discoveryFailures=[];
-          if(mwmbl)try{discovered=await mwmbl(text,context);}catch(error){discoveryFailures.push(safeErrorCode(error,'MWMBL_FAILED'));}
+          const discoveryRoutes=[purili,mwmbl].filter(Boolean);
+          const discoveries=await Promise.allSettled(discoveryRoutes.map(route=>route(text,context)));
+          discoveryFailures=discoveries.filter(x=>x.status==='rejected').map(x=>safeErrorCode(x.reason,'GENERAL_WEB_DISCOVERY_FAILED'));
+          discovered=mergeDiscoveryResults(discoveries.filter(x=>x.status==='fulfilled').map(x=>x.value));
           if(!discovered.length){
             try{discovered=await discover(text,context,searchGet);}
             catch(error){error.failure_codes=[...discoveryFailures,...(error.failure_codes||[safeErrorCode(error,'GENERAL_WEB_SEARCH_FAILED')])];throw error;}
@@ -374,8 +412,10 @@ function createGeneralWebSearchProvider(options = {}) {
               query_result: Object.freeze({ query_id: String(query.query_id), retrieval_status: discoveryFailures.length?'RETRIEVAL_FAILED':'NOT_FOUND', candidate_record_ids: Object.freeze([]), error_code: discoveryFailures[0]||null, failure_codes:Object.freeze(discoveryFailures) })
             });
           }
+          // Fetch at most two bounded waves. Select new URLs after inaccessible pages,
+          // never retry a publisher that refused access. Preserve all observed errors.
           const selected = discovered.slice(0, resultLimit);
-          const fetched = await Promise.allSettled(selected.map(async (item) => {
+          const fetchOne=async (item) => {
             if(context.signal?.aborted)throw Object.assign(new Error('search cancelled'),{code:'SEARCH_CANCELLED'});
             let pending = pageCache.get(item.url);
             if (!pending) {
@@ -425,7 +465,14 @@ function createGeneralWebSearchProvider(options = {}) {
                 content_type: record.content_type
               })
             });
-          }));
+          };
+          const fetched=await Promise.allSettled(selected.map(fetchOne));
+          const successCount=fetched.filter(x=>x.status==='fulfilled'&&x.value).length;
+          if(successCount<resultLimit&&!context.signal?.aborted){
+            const deniedHosts=new Set(selected.filter((item,i)=>fetched[i].status==='rejected'&&/HTTP_(403|429|451)/.test(String(fetched[i].reason?.code||''))).map(item=>new URL(item.url).hostname));
+            const extra=discovered.slice(resultLimit).filter(item=>!deniedHosts.has(new URL(item.url).hostname)).slice(0,resultLimit-successCount);
+            if(extra.length){selected.push(...extra);fetched.push(...await Promise.allSettled(extra.map(fetchOne)));}
+          }
           const retrieved = fetched.filter((entry) => entry.status === 'fulfilled' && entry.value).map((entry) => entry.value);
           // Only verified alternate editions of the same publisher's documentation are
           // outside an explicitly requested edition. Preserve them in diagnostics.
@@ -474,7 +521,7 @@ function createGeneralWebSearchProvider(options = {}) {
         current_watermark: new Date().toISOString(),
         candidates: Object.freeze(candidates),
         query_results: Object.freeze(queryResults),
-        usage: Object.freeze({ cost_minor: 0, paid: false, search_route: mwmbl?'MWMBL_PUBLIC_API_V2_WITH_EXISTING_DDG_FALLBACK':'DUCKDUCKGO_NON_JS', query_concurrency: Math.min(queryConcurrency, Math.max(1, activeQueries.length)), page_cache_entries: pageCache.size })
+        usage: Object.freeze({ cost_minor: 0, paid: false, search_route: purili||mwmbl?'DOCUMENTED_PUBLIC_SEARCH_APIS_WITH_EXISTING_DDG_FALLBACK':'DUCKDUCKGO_NON_JS', query_concurrency: Math.min(queryConcurrency, Math.max(1, activeQueries.length)), page_cache_entries: pageCache.size })
       });
     }
   });

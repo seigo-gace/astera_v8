@@ -130,3 +130,14 @@ test('public search API obeys the per-second limit and stops on server rate limi
  await discover('first');await assert.rejects(discover('second'),{code:'MWMBL_RATE_LIMIT'});
  await assert.rejects(discover('third'),{code:'MWMBL_LOCAL_QUOTA'});assert.equal(calls.length,2);assert.ok(calls[1]-calls[0]>=1000);
 });
+
+test('independent public discovery APIs combine distinct original URLs and fill from remaining results',async()=>{
+ const payload=results=>({status:200,headers:{},body:Buffer.from(JSON.stringify({results}))});
+ const calls=[];
+ const provider=createGeneralWebSearchProvider({resultLimit:2,searchGet:async()=>{throw Error('unexpected DDG');},
+  puriliGet:async(url,opts)=>{assert.equal(new URL(url).searchParams.get('exact'),'1');return payload([{url:'https://blocked.example/a',title:'blocked'},{url:'https://third.example/b',title:'third'}]);},
+  mwmblGet:async()=>payload([{url:'https://first.example/a',title:'first'},{url:'https://third.example/b',title:'duplicate'}]),
+  pageGet:async url=>{calls.push(url);return {url,status:url.includes('blocked')?403:200,headers:{'content-type':'text/html'},body:Buffer.from('<title>Original source</title><main>Actual original publisher content, independently retrieved from its public website and sufficiently long to qualify.</main>')};}});
+ const result=await provider.search({query_set:[{query_id:'q1',text:'technical subject'}]});
+ assert.equal(result.candidates.length,2);assert.equal(calls.length,3);assert.equal(result.coverage_state,'PARTIAL_FOR_QUERY_SCOPE');assert.ok(result.query_results[0].failure_codes.includes('GENERAL_WEB_PAGE_HTTP_403'));assert.equal(result.query_results[0].retrieval_status,'FOUND');
+});
