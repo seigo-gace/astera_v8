@@ -103,3 +103,14 @@ test('Evidence Search health is unavailable when no active provider is configure
     assert.equal(body.active_provider_count, 0);
   } finally { await server.stop(); }
 });
+
+test('fulfilled transport with failed retrieval is not reported as successful search',()=>{
+ const packet={evidence:[],provider_execution:{initial:[{status:'FULFILLED',query_results:[{retrieval_status:'RETRIEVAL_FAILED',error_code:'GENERAL_WEB_SEARCH_CHALLENGE'}]}]},query_execution:{initial:[{status:'RETRIEVAL_FAILED'}]}};
+ assert.equal(deriveSearchState(packet),SEARCH_STATES.FAILED);
+ packet.provider_execution.initial[0].query_results[0]={retrieval_status:'RETRIEVAL_FAILED',failure_codes:['GENERAL_WEB_PAGE_HTTP_403']};
+ assert.equal(deriveSearchState(packet),SEARCH_STATES.EXTERNAL);
+});
+test('retrieved evidence plus external page refusal is partial, never total external failure',()=>{
+ const packet={evidence:[{candidate_id:'ev1'}],provider_execution:{initial:[{status:'FULFILLED',query_results:[{retrieval_status:'FOUND',failure_codes:['GENERAL_WEB_PAGE_HTTP_403']}]}]},query_execution:{initial:[{status:'FOUND'}]}};
+ assert.equal(deriveSearchState(packet),SEARCH_STATES.PARTIAL);
+});

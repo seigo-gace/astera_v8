@@ -110,6 +110,40 @@ class EvidenceSearchClient {
     }
   }
 
+  // Explicit caller-owned collection; the existing search() adoption contract is unchanged.
+  async collect(payload, context = {}) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+        (payload.result_mode !== undefined && payload.result_mode !== 'COLLECT_ONLY')) {
+      throw Object.assign(new Error('collection request mode is invalid'), { code: 'EVIDENCE_COLLECTION_REQUEST_INVALID' });
+    }
+    const result = await this.search({ ...payload, result_mode: 'COLLECT_ONLY' }, context);
+    const collection = result?.collection, assessment = collection?.assessment;
+    const candidates = Array.isArray(collection?.candidates) ? collection.candidates : [];
+    const ids = new Set(candidates.map(c => c?.candidate_id));
+    const accepted = assessment?.accepted_candidate_ids;
+    const decisions = assessment?.candidate_decisions;
+    const invalid = result?.schema_version !== 'astera.evidence-search.result.v1' ||
+      result?.status !== 'COLLECTION_COMPLETE' || result?.result_mode !== 'COLLECT_ONLY' ||
+      result?.ai_used !== false || result?.payment_executed !== false ||
+      !Array.isArray(result?.evidence) || result.evidence.length !== 0 ||
+      collection?.decision_authority !== 'CALLER_AI' || collection?.adoption_status !== 'ASSESSED' ||
+      !['COLLECTED','PARTIAL','NOT_FOUND','RETRIEVAL_FAILED'].includes(collection?.status) ||
+      !Array.isArray(collection?.candidates) || collection.candidate_count !== candidates.length ||
+      ids.size !== candidates.length || [...ids].some(id => typeof id !== 'string' || !id) ||
+      (['COLLECTED','PARTIAL'].includes(collection.status) !== (candidates.length > 0)) ||
+      assessment?.decision_authority !== 'CALLER_AI' || assessment?.semantic_truth_confirmed !== false ||
+      !Array.isArray(accepted) || new Set(accepted).size !== accepted.length ||
+      accepted.some(id => !ids.has(id)) || !Array.isArray(decisions) ||
+      decisions.length !== candidates.length || new Set(decisions.map(d => d?.candidate_id)).size !== ids.size ||
+      decisions.some(d => !ids.has(d?.candidate_id) ||
+        d.status !== (accepted.includes(d.candidate_id) ? 'ACCEPTED_AS_SOURCE' : 'REFERENCE_ONLY'));
+    if (invalid) throw Object.assign(new Error('collection response violates caller decision contract'), {
+      code: 'EVIDENCE_COLLECTION_RESPONSE_INVALID', status: 502
+    });
+    // Preserve all original material and diagnostics, including unsuccessful searches.
+    return result;
+  }
+
   async health() {
     const response = await this.fetch(`${this.baseUrl}/healthz`, {
       method: 'GET',

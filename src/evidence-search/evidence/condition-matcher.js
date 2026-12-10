@@ -7,7 +7,7 @@ function scalar(value) {
 }
 
 function getField(candidate, field) {
-  if (field === 'text') return `${candidate.title} ${candidate.excerpt}`;
+  if (field === 'text') return [candidate.title,candidate.excerpt].filter(v=>typeof v==='string'&&v.trim()).join(' ');
   const parts = field.split('.');
   let current = candidate;
   for (const part of parts) current = current?.[part];
@@ -15,23 +15,35 @@ function getField(candidate, field) {
   return current;
 }
 
+function finiteNumeric(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) return null;
+  const n=Number(value);return Number.isFinite(n)?n:null;
+}
 function compare(actual, condition) {
   const expected = condition.normalized_value;
   const normalizedActual = Array.isArray(actual) ? actual.map(scalar) : scalar(actual);
   switch (condition.operator) {
     case 'EXISTS': return actual !== undefined && actual !== null && actual !== '';
-    case 'EQ': return normalizedActual === scalar(expected);
+    case 'EQ': return normalizedActual !== null && normalizedActual !== '' && expected != null && normalizedActual === scalar(expected);
     case 'CONTAINS': {
       if (Array.isArray(normalizedActual)) return normalizedActual.includes(scalar(expected));
-      return String(normalizedActual || '').includes(String(scalar(expected) || ''));
+      return normalizedActual != null && expected != null && String(scalar(expected)).length > 0 && String(normalizedActual).includes(String(scalar(expected)));
     }
     case 'IN': {
       const list = Array.isArray(expected) ? expected.map(scalar) : [scalar(expected)];
-      return list.includes(normalizedActual);
+      return normalizedActual != null && normalizedActual !== '' && list.includes(normalizedActual);
     }
-    case 'GTE': return Number(actual) >= Number(expected);
-    case 'LTE': return Number(actual) <= Number(expected);
-    case 'BETWEEN': return Array.isArray(expected) && expected.length === 2 && Number(actual) >= Number(expected[0]) && Number(actual) <= Number(expected[1]);
+    case 'GTE':
+    case 'LTE': {
+      const a=finiteNumeric(actual),b=finiteNumeric(expected);
+      return a!==null&&b!==null&&(condition.operator==='GTE'?a>=b:a<=b);
+    }
+    case 'BETWEEN': {
+      if(!Array.isArray(expected)||expected.length!==2)return false;
+      const a=finiteNumeric(actual),lo=finiteNumeric(expected[0]),hi=finiteNumeric(expected[1]);
+      return a!==null&&lo!==null&&hi!==null&&a>=lo&&a<=hi;
+    }
     default: return false;
   }
 }

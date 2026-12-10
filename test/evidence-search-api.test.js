@@ -562,3 +562,25 @@ test('tampered body is rejected before the search module runs', async () => {
     await runtime.server.stop();
   }
 });
+
+test('caller collection client uses signed API and retains originals and assessment without legacy adoption',async()=>{
+ const runtime=await startServer();
+ try{
+  const client=new EvidenceSearchClient({baseUrl:runtime.baseUrl,internalSecret:SECRET,timeoutMs:10000});
+  const result=await client.collect(payload(),{callerId:'collection-client',requestId:'collection-client-real'});
+  assert.equal(result.status,'COLLECTION_COMPLETE');assert.equal(result.collection.decision_authority,'CALLER_AI');
+  assert.ok(result.collection.candidates.length>0);assert.deepEqual(result.evidence,[]);
+  assert.ok(result.route_execution.specialist_authoritative.attempted);
+  assert.equal(result.ai_used,false);
+ }finally{await runtime.server.stop();}
+});
+test('collection client rejects dangling adoption ids, legacy envelopes and malformed decisions',async()=>{
+ const base={schema_version:'astera.evidence-search.result.v1',status:'COLLECTION_COMPLETE',result_mode:'COLLECT_ONLY',ai_used:false,payment_executed:false,evidence:[],collection:{status:'COLLECTED',decision_authority:'CALLER_AI',adoption_status:'ASSESSED',candidate_count:1,candidates:[{candidate_id:'a'}],assessment:{decision_authority:'CALLER_AI',semantic_truth_confirmed:false,accepted_candidate_ids:['a'],candidate_decisions:[{candidate_id:'a',status:'ACCEPTED_AS_SOURCE'}]}}};
+ const client=new EvidenceSearchClient({baseUrl:'http://127.0.0.1:1',internalSecret:SECRET});
+ for(const mutate of [x=>{x.collection.assessment.accepted_candidate_ids=['ghost'];},x=>{x.status='FINAL_VALID';},x=>{x.collection.assessment.candidate_decisions[0].status='REFERENCE_ONLY';},x=>{x.collection.status='NOT_FOUND';},x=>{x.payment_executed=true;}]){
+   const response=structuredClone(base);mutate(response);client.search=async()=>response;
+   await assert.rejects(client.collect(payload()),{code:'EVIDENCE_COLLECTION_RESPONSE_INVALID'});
+ }
+ client.search=async()=>base;assert.deepEqual(await client.collect(payload()),base);
+ await assert.rejects(client.collect({...payload(),result_mode:'ADOPTED_EVIDENCE'}),{code:'EVIDENCE_COLLECTION_REQUEST_INVALID'});
+});
