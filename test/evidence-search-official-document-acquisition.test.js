@@ -107,3 +107,8 @@ test('registered official route is selected with no domain and unrelated queries
   assert.equal(raw.candidates.length,1);
   assert.equal(raw.query_results[0].endpoint_count,1);
 });
+
+test('query compiler retains literal numbers and qualifiers',()=>{
+  const question='CVE-2024-3094 official patch for 100 nodes not primary release';
+  assert.equal(compileQueryPlan({question}).primary_query_set[0].text,question);
+});

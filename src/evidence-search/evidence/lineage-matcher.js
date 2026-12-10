@@ -7,6 +7,7 @@ function sameNonEmpty(a, b) {
 function compareLineage(a, b) {
   const af = a.lineage_fingerprint || {};
   const bf = b.lineage_fingerprint || {};
+  if (sameNonEmpty(a.canonical_record_id, b.canonical_record_id)) return 'DEPENDENT';
   if (sameNonEmpty(af.origin_record_id, bf.origin_record_id)) return 'DEPENDENT';
   if (sameNonEmpty(af.normalized_text_fingerprint, bf.normalized_text_fingerprint)) return 'DEPENDENT';
   if (sameNonEmpty(af.content_fingerprint, bf.content_fingerprint)) return 'DEPENDENT';
@@ -36,9 +37,13 @@ function analyzeLineage(candidates) {
   const origins = new Set(candidates.map((candidate) => candidate.lineage_fingerprint?.origin_record_id || candidate.canonical_record_id).filter(Boolean));
   const authorities = new Set(candidates.map((candidate) => candidate.authority_id).filter(Boolean));
   const sourceFamilies = new Set(candidates.map((candidate) => candidate.source_family_id).filter(Boolean));
+  // Conservative deterministic lower bound: every counted pair must be independent.
   let independentOriginCount = candidates.length ? 1 : 0;
-  if ([...independentGraph.values()].some((set) => set.size > 0)) {
-    independentOriginCount = Math.min(candidates.length, Math.max(2, authorities.size));
+  const ordered=[...independentGraph.keys()].sort((a,b)=>independentGraph.get(b).size-independentGraph.get(a).size||a.localeCompare(b));
+  for(const first of ordered){
+    const selected=[first];
+    for(const next of ordered)if(next!==first&&selected.every(id=>independentGraph.get(id).has(next)))selected.push(next);
+    independentOriginCount=Math.max(independentOriginCount,selected.length);
   }
   return Object.freeze({
     pair_measurements: Object.freeze(pairs),

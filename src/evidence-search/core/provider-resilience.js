@@ -1,6 +1,6 @@
 'use strict';
 
-const RETRYABLE_FAILURE = /(?:TIMEOUT|ECONN|ENOTFOUND|EAI_AGAIN|RESET|NETWORK|HTTP_429|HTTP_5\d\d|PROVIDER_FAILED)/i;
+const RETRYABLE_FAILURE = /(?:TIMEOUT|ECONN|ENOTFOUND|EAI_AGAIN|RESET|NETWORK|HTTP_429|HTTP_5\d\d|SEARCH_CHALLENGE|PROVIDER_FAILED)/i;
 
 function nonNegativeInt(value, fallback) {
   const parsed = value === undefined || value === null || value === '' ? fallback : Number(value);
