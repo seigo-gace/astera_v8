@@ -6,7 +6,10 @@ function hostGroup(c){
   try{
     const h=new URL(c.canonical_locator.url).hostname.toLowerCase().replace(/\.$/,'');
     // Conservative same-site heuristic, not proof of different ownership.
-    return h.split('.').slice(-2).join('.');
+    const labels=h.split('.');
+    const suffix=labels.slice(-2).join('.');
+    const commonCountrySuffixes=new Set(['co.jp','ne.jp','or.jp','ac.jp','go.jp','ed.jp','gr.jp','lg.jp','co.uk','org.uk','ac.uk','gov.uk','com.au','net.au','org.au','co.nz','co.kr','com.br','com.cn','com.tw','co.in']);
+    return labels.slice(commonCountrySuffixes.has(suffix)?-3:-2).join('.');
   }catch{return '';}
 }
 function shingles(text){
@@ -27,6 +30,27 @@ function independentPair(a,b){
 function isUsable(c){
   return Boolean(c.excerpt&&c.canonical_locator?.replayable&&c.canonical_locator?.url&&c.content_hash&&c.canonical_record_id);
 }
+function normalizedStatement(text){
+  return String(text||'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim().replace(/[。.!?！？]+$/u,'').trim();
+}
+function agreementValue(c,condition){
+  if(condition.operator==='EXISTS'||condition.normalized_value==null||condition.normalized_value==='')return null;
+  if(condition.field==='text'){
+    if(!['EQ','CONTAINS'].includes(condition.operator)||typeof condition.normalized_value!=='string')return null;
+    const expected=normalizedStatement(condition.normalized_value);
+    // A search term, a title, or a fragment embedded in a negated sentence
+    // is not a matched factual statement. No semantic inference is claimed.
+    if(expected.length<12||(!/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(expected)&&expected.split(/\s+/).length<3))return null;
+    const sentences=String(c.excerpt||'').split(/(?<=[。！？!?])|(?<=\.)\s+|[\r\n]+/u);
+    return sentences.some(s=>normalizedStatement(s)===expected)?expected:null;
+  }
+  if(!condition.field.startsWith('fields.')&&condition.field!=='version')return null;
+  let actual=c;
+  for(const k of condition.field.split('.'))actual=actual?.[k];
+  if(actual==null||actual===''||!['string','number','boolean'].includes(typeof actual))return null;
+  if(['GTE','LTE','BETWEEN'].includes(condition.operator)&&(!['string','number'].includes(typeof actual)||!Number.isFinite(Number(actual))))return null;
+  return typeof actual==='number'||typeof actual==='boolean'?JSON.stringify(actual):normalizedStatement(actual);
+}
 function assessSources(candidates,plan,measurements){
   const eligible=candidates.filter(isUsable);
   const rejectedEdition=new Set((measurements.freshness?.measurements||[]).filter(m=>m.state==='OUT_OF_AS_OF_SCOPE').map(m=>m.candidate_id));
@@ -36,22 +60,25 @@ function assessSources(candidates,plan,measurements){
   const scoped=eligible.filter(c=>!rejectedEdition.has(c.candidate_id)&&edition.every(e=>measureConditions([c],[e])[0].status==='CONFIRMED'));
   const accepted=new Map();
   for(const c of scoped)if(c.registered_kb_source)accepted.set(c.candidate_id,new Set(['REGISTERED_PUBLIC_KB']));
+  const pairCache=new Map();
   const conditions=plan.conditions.map(condition=>{
-    // Literal matching is a source comparison, not a semantic entailment claim.
-    // EXISTS, empty strings and generic keywords do not establish agreement.
-    const value=condition.normalized_value;
-    const comparable=condition.operator!=='EXISTS'&&value!=null&&value!==''&&
-      (condition.field!=='text'||(condition.operator==='CONTAINS'&&typeof value==='string'&&value.length>=8));
     const m=measureConditions(scoped,[condition])[0];
     const supporting=scoped.filter(c=>m.supporting_candidate_ids.includes(c.candidate_id));
     const kb=supporting.filter(c=>c.registered_kb_source);
     const general=supporting.filter(c=>!c.registered_kb_source&&c.source_class==='FREE_GENERAL_WEB'&&c.retrieval_trace?.fetched_actual_page===true);
-    const pairs=[];
-    if(comparable)for(let i=0;i<general.length;i++)for(let j=i+1;j<general.length;j++)if(independentPair(general[i],general[j])){
-      pairs.push([general[i].candidate_id,general[j].candidate_id]);
+    const pairs=[],matched=new Set();
+    const values=general.map(c=>agreementValue(c,condition));
+    for(let i=0;i<general.length;i++)for(let j=i+1;j<general.length;j++){
+      if(values[i]===null||values[i]!==values[j])continue;
+      const a=general[i].candidate_id,b=general[j].candidate_id,key=JSON.stringify([a,b].sort());
+      if(!pairCache.has(key))pairCache.set(key,independentPair(general[i],general[j]));
+      if(!pairCache.get(key))continue;
+      // Preserve a witness for every counted source without quadratic response size.
+      if(!matched.has(a)||!matched.has(b))pairs.push([a,b]);
+      matched.add(a);matched.add(b);
     }
     const disputed=m.contradicting_candidate_ids.length>0||(measurements.conflict?.conflicts||[]).some(x=>x.condition_id===condition.condition_id);
-    const matchedIds=[...new Set(pairs.flat())].sort();
+    const matchedIds=[...matched].sort();
     if(!disputed)for(const id of matchedIds){
       if(!accepted.has(id))accepted.set(id,new Set());
       accepted.get(id).add('INDEPENDENT_GENERAL_AGREEMENT:'+condition.condition_id);

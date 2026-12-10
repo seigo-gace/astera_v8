@@ -43,3 +43,18 @@ test('only actual registered provider binding can identify a public KB record',(
  assert.equal(normalizeProviderResult({candidates:[raw],search_targets:[target]},{...provider,kb_target_binding:null}).candidates[0].registered_kb_source,undefined);
  assert.equal(normalizeProviderResult({candidates:[{...raw,source_role:'SECONDARY'}],search_targets:[target]},provider).candidates[0].registered_kb_source,undefined);
 });
+
+test('keyword, title-only and negated phrases do not count as general agreement',()=>{
+ const a=candidate('a','alpha.example','Node.js test runner supports subtests. This document reports nested calls and describes the interface.');
+ const b=candidate('b','beta.example','It is false that Node.js test runner supports subtests. The authors report a different result.',{title:statement});
+ assert.deepEqual(assess([a,b]).accepted_candidate_ids,[]);
+ const keyword=compileQueryPlan({question:'node:test'});
+ assert.deepEqual(assess([candidate('a','alpha.example','node:test is a module.'),candidate('b','beta.example','node:test is a different topic.')],keyword).accepted_candidate_ids,[]);
+});
+test('different Japanese corporate domains can corroborate while subdomains are one site',()=>{
+ const a=candidate('a','alpha.co.jp',statement+'. First report describes nested execution and setup.');
+ const b=candidate('b','beta.co.jp',statement+'. Second report discusses asynchronous teardown and flags.');
+ const c=candidate('c','docs.alpha.co.jp',statement+'. Third report discusses callbacks.');
+ assert.deepEqual(assess([a,b]).accepted_candidate_ids,['a','b']);
+ assert.deepEqual(assess([a,c]).accepted_candidate_ids,[]);
+});

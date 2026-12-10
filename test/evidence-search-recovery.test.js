@@ -2308,3 +2308,21 @@ test('collection-only terminal checkpoint persists with a distinct non-adoption 
  assert.equal(v.store.listRecoverable().some(x=>x.job_id===job.job_id),false);
  }finally{await cleanup(v);}
 });
+
+test('signed collection API returns source assessments and replays the same authenticated request',async()=>{
+ const v=await runtime();let api;let calls=0;
+ const makeProvider=(id,kind,host,excerpt)=>({provider_id:id,source_class:kind,source_family_id:host,domains:['G29'],certified:true,capabilities:['NO_REINFORCEMENT'],
+   search:async plan=>{calls++;return {coverage_state:'COMPLETE_FOR_QUERY_SCOPE',candidates:[{canonical_record_id:id,canonical_url:'https://'+host+'/record',title:'Reference',excerpt,authority_id:host,publisher_id:host,source_family_id:host,source_role:'SECONDARY',retrieval_trace:{fetched_actual_page:true}}],query_results:plan.query_set.map(q=>({query_id:q.query_id,retrieval_status:'FOUND',candidate_record_ids:[id]}))};}});
+ try{
+ const phrase='Node.js test runner supports subtests';
+ const module=createEvidenceSearchModule({providers:[makeProvider('specialist-collection','FREE_PROJECTION','special.example','Specialist record'),makeProvider('general-collection-a','FREE_GENERAL_WEB','alpha.example',phrase+'. First report discusses nested execution and setup.'),makeProvider('general-collection-b','FREE_GENERAL_WEB','beta.example',phrase+'. Separate analysis discusses asynchronous teardown and flags.')]});
+ api=new EvidenceSearchApiServer({port:0,host:'127.0.0.1',internalSecret:INTERNAL_SECRET,logger:{write(){},async flush(){}},module,jobManager:v.manager,closeJobManagerOnStop:false});
+ api.start();await once(api.server,'listening');
+ const payload={result_mode:'COLLECT_ONLY',question:phrase,domain_lens:{id:'G29'},conditions:[{class:'CORE',field:'text',operator:'CONTAINS',expected_value:phrase}]};
+ const args={api,callerId:'collection-caller',requestId:'collection-request-one',idempotencyKey:'collection-key',payload};
+ const first=await signedRecoverySearch(args);assert.equal(first.status,200);assert.equal(first.body.collection.assessment.accepted_candidate_ids.length,2);assert.deepEqual(first.body.evidence,[]);
+ const n=calls;
+ const second=await signedRecoverySearch({...args,requestId:'collection-request-two'});assert.equal(second.status,200);assert.equal(second.body.idempotent_replay,true);assert.deepEqual(second.body.collection,first.body.collection);assert.equal(calls,n);
+ const changed=await signedRecoverySearch({...args,requestId:'collection-request-three',payload:{...payload,question:'other question'}});assert.equal(changed.status,409);assert.equal(calls,n);
+ }finally{if(api)await api.stop();await cleanup(v);}
+});

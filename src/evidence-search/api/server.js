@@ -195,7 +195,7 @@ class EvidenceSearchApiServer {
       && value.query_plan_hash.trim()
       && typeof value.effective_as_of === 'string'
       && value.effective_as_of.trim()
-      && (expectedStage!=='COLLECTION_COMPLETE'||(value.result_mode==='COLLECT_ONLY'&&value.evidence.length===0&&Array.isArray(value.collection?.candidates)&&value.collection.candidate_count===value.collection.candidates.length&&value.collection.decision_authority==='CALLER_AI'))
+      && (expectedStage!=='COLLECTION_COMPLETE'||(value.result_mode==='COLLECT_ONLY'&&value.evidence.length===0&&Array.isArray(value.collection?.candidates)&&value.collection.candidate_count===value.collection.candidates.length&&value.collection.decision_authority==='CALLER_AI'&&value.collection.adoption_status==='ASSESSED'&&Array.isArray(value.collection.assessment?.accepted_candidate_ids)&&value.collection.assessment.accepted_candidate_ids.every(id=>value.collection.candidates.some(c=>c.candidate_id===id))))
     );
     if (!terminalIdentityValid || !terminalPayloadValid) {
       const error = new Error('completed evidence job has no valid terminal checkpoint');
