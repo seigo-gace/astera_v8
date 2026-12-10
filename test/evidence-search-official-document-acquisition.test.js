@@ -112,3 +112,17 @@ test('query compiler retains literal numbers and qualifiers',()=>{
   const question='CVE-2024-3094 official patch for 100 nodes not primary release';
   assert.equal(compileQueryPlan({question}).primary_query_set[0].text,question);
 });
+
+test('explicit Node built-in modules reuse verified versioned acquisition',async()=>{
+  const query='Node.js v22.14.0 node:fs/promises';
+  const route=nodeDocumentationRoute(target,query);
+  assert.equal(route.url,'https://nodejs.org/download/release/v22.14.0/docs/api/fs.html');
+  const result=await searchOneTarget(target,query,{},async url=>({url,status:200,headers:{'content-type':'text/html'},body:Buffer.from('<title>File system | Node.js v22.14.0 Documentation</title><main>node:fs/promises provides the file system API and asynchronous methods in Node.js.</main>')}));
+  assert.equal(result.candidates[0].version,'22.14.0');
+  assert.equal(nodeDocumentationRoute(target,'Node.js node:fs and node:path'),null);
+});
+test('search challenge stops frontend retries',async()=>{
+  let calls=0;const provider=createGeneralWebSearchProvider({searchGet:async()=>{calls++;return {status:200,body:Buffer.from('<form id="challenge-form"></form>')}}});
+  const raw=await provider.search({query_set:[{query_id:'q',text:'Node.js'}]},{});
+  assert.equal(calls,1);assert.equal(raw.query_results[0].error_code,'GENERAL_WEB_SEARCH_CHALLENGE');
+});

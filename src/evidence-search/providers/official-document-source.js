@@ -21,9 +21,15 @@ function nodeDocumentationVersion(title) {
 function nodeDocumentationRoute(target, query) {
   if (target?.kb !== 'Node.js API Documentation Search' || target.host !== 'nodejs.org') return null;
   const text = String(query || '');
-  if (!/\b(?:node\.js|nodejs|node:test|node\s+v?\d+)\b/i.test(text)) return null;
-  const topic = /\b(?:node:test|test runner|test-runner)\b|--test\b|テストランナー/i.test(text) ? 'test' : null;
-  if (!topic) return null;
+  if (!/\b(?:node\.js|nodejs|node:[a-z_][a-z0-9_]*|node\s+v?\d+)\b/i.test(text)) return null;
+  // Explicit built-in module names use documented API chapters; arbitrary
+  // user-supplied strings never become destination paths.
+  const chapters=new Set('assert async_hooks buffer child_process cluster console crypto dgram diagnostics_channel dns domain events fs http http2 https module net os path perf_hooks process punycode querystring readline repl sqlite stream string_decoder test timers tls trace_events tty url util v8 vm wasi worker_threads zlib'.split(' '));
+  const explicit=[...new Set([...text.matchAll(/\bnode:([a-z_][a-z0-9_]*(?:\/[a-z_]+)?)/gi)].map(m=>m[1].toLowerCase().split('/')[0]))];
+  if(/\b(?:test runner|test-runner)\b|--test\b|テストランナー/i.test(text)&&!explicit.includes('test'))explicit.push('test');
+  if(explicit.length>1||explicit.some(x=>!chapters.has(x)))return null;
+  const topic=explicit[0];
+  if(!topic)return null;
   const versions = [...new Set([...text.matchAll(/(?:\bnode(?:\.js|js)?\s*(?:version\s*)?v?|\bv)(\d{1,3}(?:\.\d+){0,2})(?:\.x)?\b/gi)].map(m => m[1]))];
   if (versions.length > 1 || (versions[0] && versions[0].split('.').length === 2)) return Object.freeze({ error_code: 'OFFICIAL_DOCUMENT_VERSION_AMBIGUOUS' });
   const version = versions[0] || null;

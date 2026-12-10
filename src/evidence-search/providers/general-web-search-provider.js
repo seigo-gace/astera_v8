@@ -255,10 +255,10 @@ async function discover(query, context, searchGet) {
         continue;
       }
       const html = response.body.toString('utf8');
-      if (/anomaly-modal|challenge-form|captcha/i.test(html)) {
+      if (/<(?:form|div|iframe)\b[^>]*(?:anomaly-modal|challenge-form|captcha)|(?:id|class)=["'][^"']*(?:anomaly-modal|challenge-form)/i.test(html)) {
         lastError = Object.assign(new Error('general search challenge'), { code: 'GENERAL_WEB_SEARCH_CHALLENGE' });
         failureCodes.push(lastError.code);
-        continue;
+        break; // Do not retry another frontend after an explicit challenge.
       }
       const results = parseDuckDuckGoResults(html, route.engine);
       if (results.length) return results;
@@ -307,6 +307,7 @@ function createGeneralWebSearchProvider(options = {}) {
           });
         }
         try {
+          if(context.signal?.aborted)throw Object.assign(new Error('search cancelled'),{code:'SEARCH_CANCELLED'});
           const discovered = await discover(text, context, searchGet);
           if (!discovered.length) {
             return Object.freeze({
@@ -316,6 +317,7 @@ function createGeneralWebSearchProvider(options = {}) {
           }
           const selected = discovered.slice(0, resultLimit);
           const fetched = await Promise.allSettled(selected.map(async (item) => {
+            if(context.signal?.aborted)throw Object.assign(new Error('search cancelled'),{code:'SEARCH_CANCELLED'});
             let pending = pageCache.get(item.url);
             if (!pending) {
               pending = pageGet(item.url, {

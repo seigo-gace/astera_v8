@@ -229,9 +229,9 @@ async function searchOneTarget(target, query, context, transport = secureGet, sh
     const main = raw.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] || raw;
     const bodyText = stripHtml(main);
     if (classifyOfficialDocument(response.url) !== 'nodejs.org' ||
-        !new URL(response.url).pathname.endsWith('/test.html') ||
+        !new URL(response.url).pathname.endsWith('/'+direct.topic+'.html') ||
         !matchesNodeDocumentationVersion(direct.version, version) ||
-        !/node:test|test runner/i.test(bodyText)) {
+        !(direct.topic==='test' ? /node:test|test runner/i.test(bodyText) : bodyText.toLowerCase().includes('node:'+direct.topic) || title.toLowerCase().includes(direct.topic.replaceAll('_',' ')))) {
       throw Object.assign(new Error('official document identity or version mismatch'), { code: 'OFFICIAL_DOCUMENT_IDENTITY_MISMATCH' });
     }
     const candidate = createCandidate({ target, url: response.url, title, bodyText, query, providerId: 'public-pass-kb-fallback' });
@@ -302,13 +302,13 @@ async function searchOneTarget(target, query, context, transport = secureGet, sh
       const type = String(response.headers['content-type'] || '').toLowerCase();
       const raw = response.body.toString('utf8');
       const bodyText = type.includes('json') ? jsonText(JSON.parse(raw)) : stripHtml(raw);
-      const candidate = createCandidate({ target, url: response.url, canonicalUrl: link.canonical_url, title: type.includes('html') ? extractTitle(raw, link.anchor || target.kb) : (link.anchor || target.kb), bodyText, query, providerId: 'public-pass-kb-fallback' });
+      const candidate = createCandidate({ target, url: response.url, canonicalUrl: response.url===link.url ? link.canonical_url : response.url, title: type.includes('html') ? extractTitle(raw, link.anchor || target.kb) : (link.anchor || target.kb), bodyText, query, providerId: 'public-pass-kb-fallback' });
       if (candidate) candidates.push(candidate);
       if (candidates.length >= 3) break;
     } catch (error) { attemptErrors.push(error); }
   }
 
-  if (!candidates.length && contentScore(stripHtml(discoveryHtml), query) > 0) {
+  if (!candidates.length && useSeed && !searchUrls.some(url=>url===discoveryUrl) && !/search|lookup|results|query|genindex/i.test(new URL(discoveryUrl).pathname) && !/<form\b[^>]*>[\s\S]*?<input\b[^>]*(?:type=["']?search|name=["']?(?:q|query|search)\b)/i.test(discoveryHtml) && contentScore(stripHtml(discoveryHtml), query) > 0) {
     const candidate = createCandidate({ target, url: discoveryUrl, title: extractTitle(discoveryHtml, target.kb), bodyText: stripHtml(discoveryHtml), query, providerId: 'public-pass-kb-fallback' });
     if (candidate) candidates.push(candidate);
   }
