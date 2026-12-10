@@ -90,7 +90,19 @@ function normalizeQueryResults(result, provider) {
 
 function normalizeProviderResult(result, provider) {
   const rawCandidates = Array.isArray(result) ? result : Array.isArray(result?.candidates) ? result.candidates : [];
-  const candidates = rawCandidates.map((raw, index) => normalizeCandidate(raw, provider, index)).filter(Boolean);
+  const boundIds=new Set(provider.kb_target_binding?.target_ids||[]);
+  const targets=(Array.isArray(result?.search_targets)?result.search_targets:[]).filter(t=>boundIds.has(String(t?.target_id)) && t.target_state==='PUBLIC_NO_AUTH' && t.automatic_search_eligible===true);
+  const candidates = rawCandidates.map((raw, index) => {
+    const candidate=normalizeCandidate(raw,provider,index);
+    if(!candidate)return null;
+    // Only runtime registry bindings, never a page's self-declared classification.
+    const exact=targets.find(t=>t.target_id===candidate.source_id);
+    const direct=exact || (targets.length===1 && provider.provider_id!=='public-pass-kb-fallback'?targets[0]:null);
+    if(!direct || !['FREE_OFFICIAL_LIVE','FREE_PROJECTION'].includes(provider.source_class) || !['OFFICIAL','PRIMARY'].includes(candidate.source_role) ||
+       !candidate.excerpt || !candidate.canonical_locator.replayable || !candidate.canonical_locator.url || !candidate.content_hash ||
+       candidate.retrieval_trace?.independence_unverified===true)return candidate;
+    return Object.freeze({...candidate,registered_kb_source:Object.freeze({target_id:direct.target_id,official_url:direct.official_url,name:direct.kb})});
+  }).filter(Boolean);
   return Object.freeze({
     provider_id: provider.provider_id,
     source_class: provider.source_class,

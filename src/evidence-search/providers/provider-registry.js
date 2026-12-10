@@ -110,6 +110,7 @@ function normalizeProvider(provider, index) {
     interactive_eligible: provider.interactive_eligible !== false,
     supports_idempotency: provider.supports_idempotency === true,
     supports_operation_status: provider.supports_operation_status === true,
+    kb_target_binding:provider.kb_target_binding ? Object.freeze({target_ids:Object.freeze([...(provider.kb_target_binding.target_ids||[])].map(String))}) : null,
     target_matcher: typeof provider.target_matcher === 'function' ? provider.target_matcher.bind(provider) : null,
     search: provider.search.bind(provider),
     revalidate: typeof provider.revalidate === 'function' ? provider.revalidate.bind(provider) : null,

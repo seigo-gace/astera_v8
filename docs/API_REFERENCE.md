@@ -128,7 +128,7 @@ time
 
 ### `POST /internal/v1/evidence/search`
 
-Purpose: Execute the Evidence Search contract. AI callers that own the final decision can request `result_mode: "COLLECT_ONLY"` on the same signed endpoint. Read `collection.candidates`, `collection.measurements` and `collection.status` (COLLECTED, PARTIAL, NOT_FOUND, RETRIEVAL_FAILED); `evidence` remains empty and no quality evaluator is invoked. Existing default adoption contract is unchanged. `COLLECTION_COMPLETE` denotes a terminal collection attempt, not confirmed truth or necessarily full coverage.
+Purpose: Execute the Evidence Search contract. AI callers that own the final decision can request `result_mode: "COLLECT_ONLY"` on the same signed endpoint. Read `collection.candidates`, `collection.measurements` and `collection.status` (COLLECTED, PARTIAL, NOT_FOUND, RETRIEVAL_FAILED); `evidence` remains empty for compatibility; `collection.assessment.accepted_candidate_ids` identifies adopted source material, with condition-level corroboration and conflict diagnostics. Registered public KB original records can be accepted individually; general web requires independent agreement. The legacy 80/95 evaluator is not invoked in collection mode, but deterministic source assessment is performed. Existing default adoption contract is unchanged. `COLLECTION_COMPLETE` denotes a terminal collection attempt, not confirmed truth or necessarily full coverage.
 
 This is an **internal signed service endpoint**, not a public browser endpoint.
 

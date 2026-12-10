@@ -82,8 +82,8 @@ async function runVersionedNode(runtime) {
   if (result.status !== 'FINAL_VALID' && result.evidence.length !== 0) throw new Error('non-final evidence leaked');
   console.log('VERSIONED_NODE_LIVE_ACQUISITION_OK');
   if (!result.provider_execution.initial.some(x => x.provider_id === 'github-public-repositories')) throw new Error('registered GitHub provider not selected in full runtime');
-  if (result.status !== 'COLLECTION_COMPLETE' || !result.collection?.candidates?.some(c=>c.canonical_record_id===expected && c.excerpt && c.canonical_locator?.url===expected) || result.evidence.length!==0) throw new Error('AI caller did not receive collected original source');
-  console.log(JSON.stringify({status:'VERSIONED_NODE_LIVE_COLLECTION_OK',collection_status:result.collection.status,candidate_count:result.collection.candidate_count,decision_authority:result.collection.decision_authority}));
+  if (result.status !== 'COLLECTION_COMPLETE' || !result.collection?.candidates?.some(c=>c.canonical_record_id===expected && c.excerpt && c.canonical_locator?.url===expected) || result.evidence.length!==0 || !result.collection.assessment.accepted_candidate_ids.some(id=>result.collection.candidates.some(c=>c.candidate_id===id&&c.canonical_record_id===expected))) throw new Error('AI caller did not receive accepted registered KB original source');
+  console.log(JSON.stringify({status:'VERSIONED_NODE_LIVE_COLLECTION_OK',collection_status:result.collection.status,candidate_count:result.collection.candidate_count,decision_authority:result.collection.decision_authority,assessment:result.collection.assessment}));
 }
 async function runGithub(runtime){
   const provider=runtime.providers.find(p=>p.provider_id==='github-public-repositories');

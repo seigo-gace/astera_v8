@@ -7,6 +7,7 @@ const {ProviderRegistry}=require('../providers/provider-registry');
 const {normalizeProviderResult}=require('../evidence/normalizer');
 const {deduplicateCandidates}=require('../evidence/deduplicator');
 const {measureConditions}=require('../evidence/condition-matcher');
+const {assessSources}=require('../evidence/source-assessment');
 const {analyzeLineage,compareLineage}=require('../evidence/lineage-matcher');
 const {detectConflicts}=require('../evidence/conflict-detector');
 const {measureFreshness}=require('../evidence/freshness-measurer');
@@ -47,8 +48,8 @@ function throwIfCallerCancelled(signal){if(!signal?.aborted)return;const error=n
 function recoveryArtifactError(stage){const error=new Error(`required recovery checkpoint is invalid: ${stage}`);error.code='RECOVERY_ARTIFACT_INVALID';return error;}
 function recoveryStage(recovery,stage){const value=recovery?.stages?.[stage];if(!value||typeof value!=='object'||Array.isArray(value))throw recoveryArtifactError(stage);return value;}
 function recoveryArray(value,field,stage){if(!Array.isArray(value?.[field]))throw recoveryArtifactError(stage);return value[field];}
-function recoveredQuality(value,stage,collectionOnly=false){if(!value?.status||!(Number.isInteger(value.score_bp)||(collectionOnly&&value.status==='NOT_EVALUATED'&&value.score_bp===null)))throw recoveryArtifactError(stage);return value;}
-function collectionQuality(phase){return Object.freeze({phase,status:'NOT_EVALUATED',score_bp:null,reason:'CALLER_DECISION_AUTHORITY',blocking_reasons:[]});}
+function recoveredQuality(value,stage,collectionOnly=false){if(!value?.status||!(Number.isInteger(value.score_bp)||(collectionOnly&&['NOT_EVALUATED','SOURCE_ASSESSED'].includes(value.status)&&value.score_bp===null)))throw recoveryArtifactError(stage);return value;}
+function collectionQuality(phase,candidates,plan,measurements){return Object.freeze({phase,status:'SOURCE_ASSESSED',score_bp:null,reason:'CALLER_DECISION_AUTHORITY',blocking_reasons:[],source_assessment:assessSources(candidates,plan,measurements)});}
 function combineCoverage(...records){const phases=records.filter((record)=>record&&Number(record.selected_provider_count)>0),selectedProviderCount=phases.reduce((sum,record)=>sum+Number(record.selected_provider_count||0),0),completedProviderCount=phases.reduce((sum,record)=>sum+Number(record.completed_provider_count||0),0),allCompleted=selectedProviderCount>0&&selectedProviderCount===completedProviderCount,completeDiscovery=allCompleted&&phases.every((record)=>record.discovery_scope_state==='COMPLETE_FOR_QUERY_SCOPE');return Object.freeze({registry_coverage_state:allCompleted?'COMPLETE_FOR_ACTIVE_REGISTRY':completedProviderCount?'PARTIAL_ACTIVE_REGISTRY':'UNKNOWN',discovery_scope_state:completeDiscovery?'COMPLETE_FOR_QUERY_SCOPE':completedProviderCount?'PARTIAL_FOR_QUERY_SCOPE':'UNKNOWN',selected_provider_count:selectedProviderCount,completed_provider_count:completedProviderCount});}
 function recoveryPlanMismatch(){const error=new Error('recomputed recovery plan does not match the persisted plan');error.code='EVIDENCE_RECOVERY_PLAN_MISMATCH';return error;}
 
@@ -120,7 +121,7 @@ class SearchOrchestrator{
       if(recovery?.stages?.INITIAL_JUDGED){
         initialQuality=recoveredQuality(recoveryStage(recovery,'INITIAL_JUDGED'),'INITIAL_JUDGED',collectionOnly);
       }else{
-        initialQuality=collectionOnly?collectionQuality('INITIAL'):await invokeEvaluator(this.evaluator,buildEvaluationRequest({phase:'INITIAL',plan,payload,candidates:initialCandidates,measurements:initialMeasurements,reinforcementAttemptCount:0,newCorroborationCount:0}),context);
+        initialQuality=collectionOnly?collectionQuality('INITIAL',initialCandidates,plan,initialMeasurements):await invokeEvaluator(this.evaluator,buildEvaluationRequest({phase:'INITIAL',plan,payload,candidates:initialCandidates,measurements:initialMeasurements,reinforcementAttemptCount:0,newCorroborationCount:0}),context);
         throwIfCallerCancelled(outerSignal);
         await notifyLifecycle(context,'INITIAL_JUDGED',initialQuality,{initial_score_bp:initialQuality.score_bp});
       }
@@ -162,7 +163,7 @@ class SearchOrchestrator{
         if(recovery?.stages?.FINAL_JUDGED){
           finalQuality=recoveredQuality(recoveryStage(recovery,'FINAL_JUDGED'),'FINAL_JUDGED',collectionOnly);
         }else{
-          finalQuality=collectionOnly?collectionQuality('FINAL'):await invokeEvaluator(this.evaluator,buildEvaluationRequest({phase:'FINAL',plan,payload,candidates:finalCandidates,measurements:finalMeasurements,reinforcementAttemptCount:1,newCorroborationCount}),context);
+          finalQuality=collectionOnly?collectionQuality('FINAL',finalCandidates,plan,finalMeasurements):await invokeEvaluator(this.evaluator,buildEvaluationRequest({phase:'FINAL',plan,payload,candidates:finalCandidates,measurements:finalMeasurements,reinforcementAttemptCount:1,newCorroborationCount}),context);
           throwIfCallerCancelled(outerSignal);
           await notifyLifecycle(context,'FINAL_JUDGED',finalQuality,{final_score_bp:finalQuality.score_bp,reinforcement_attempt_count:1});
         }
@@ -177,7 +178,7 @@ class SearchOrchestrator{
         allQueries.some(q=>q.status==='RETRIEVAL_FAILED'||q.provider_records?.some(r=>r.failure_codes?.length))||
         (shouldSupplementCollection&&!reinforcementProviderExecution.length);
       const collection=collectionOnly?{
-        decision_authority:'CALLER_AI',adoption_status:'NOT_EVALUATED',
+        decision_authority:'CALLER_AI',adoption_status:'ASSESSED',assessment:assessSources(finalCandidates,plan,finalMeasurements),
         status:finalCandidates.length?(collectionPartial?'PARTIAL':'COLLECTED'):(collectionPartial?'RETRIEVAL_FAILED':'NOT_FOUND'),
         candidate_count:finalCandidates.length,candidates:Object.freeze(finalCandidates),
         measurements:finalMeasurements,maximum_results:plan.maximum_results,

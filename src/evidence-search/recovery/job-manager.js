@@ -330,7 +330,7 @@ class EvidenceJobManager {
       readRequired('REINFORCEMENT_COMPLETED');
     } else if (
       job.state === 'FINAL_JUDGED'
-      && (stages.INITIAL_JUDGED?.status === 'REINFORCEMENT_REQUIRED' || (stages.INITIAL_JUDGED?.status === 'NOT_EVALUATED' && job.reinforcement_attempt_count > 0))
+      && (stages.INITIAL_JUDGED?.status === 'REINFORCEMENT_REQUIRED' || (['NOT_EVALUATED','SOURCE_ASSESSED'].includes(stages.INITIAL_JUDGED?.status) && job.reinforcement_attempt_count > 0))
     ) {
       readRequired('REINFORCEMENT_COMPLETED');
     }

@@ -195,14 +195,15 @@
         "candidates",
         "measurements",
         "maximum_results",
-        "result_limit_reached"
+        "result_limit_reached",
+        "assessment"
       ],
       "properties": {
         "decision_authority": {
           "const": "CALLER_AI"
         },
         "adoption_status": {
-          "const": "NOT_EVALUATED"
+          "const": "ASSESSED"
         },
         "status": {
           "enum": [
@@ -231,6 +232,17 @@
         },
         "result_limit_reached": {
           "type": "boolean"
+        },
+        "assessment": {
+          "type": "object",
+          "required": [
+            "policy",
+            "decision_authority",
+            "semantic_truth_confirmed",
+            "conditions",
+            "accepted_candidate_ids",
+            "candidate_decisions"
+          ]
         }
       },
       "additionalProperties": false

@@ -130,13 +130,13 @@ test('rejected candidates remain diagnostic candidates and are not published as 
   assert.equal(resultHash, sha256(hashBase));
 });
 
-test('AI collection returns original candidate without calling the quality evaluator',async()=>{
+test('AI collection returns original candidate with source assessment without legacy numeric evaluator',async()=>{
  let calls=0;
  const module=createEvidenceSearchModule({providers:[authorityProjectionProvider(),generalWebProvider()],informationQualityEvaluator:async()=>{calls++;throw Error('evaluator unavailable');}});
  const response=await module.execute({schema_version:SCHEMA,operation:'SEARCH_EVIDENCE',payload:{question:'general web candidate',result_mode:'COLLECT_ONLY',domain_lens:{id:'G29'},maximum_results:8}});
  const r=response.result;
  assert.equal(calls,0);assert.equal(r.status,'COLLECTION_COMPLETE');assert.equal(r.collection.decision_authority,'CALLER_AI');assert.equal(r.collection.candidate_count,1);
- assert.match(r.collection.candidates[0].excerpt,/fetched destination page/);assert.equal(r.collection.status,'PARTIAL');assert.equal(r.quality.initial.score_bp,null);assert.deepEqual(r.evidence,[]);
+ assert.match(r.collection.candidates[0].excerpt,/fetched destination page/);assert.equal(r.collection.status,'PARTIAL');assert.equal(r.quality.initial.score_bp,null);assert.equal(r.quality.initial.status,'SOURCE_ASSESSED');assert.equal(r.collection.adoption_status,'ASSESSED');assert.equal(r.collection.assessment.accepted_candidate_ids.length,0);assert.deepEqual(r.evidence,[]);
  const {result_hash,...base}=r;assert.equal(result_hash,sha256(base));
 });
 test('AI collection retains available material when only one route can execute',async()=>{
