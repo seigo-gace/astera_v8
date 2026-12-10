@@ -2,6 +2,7 @@
 
 const { secureGet } = require('./secure-http-transport');
 const { boundedMap } = require('../utils/bounded-map');
+const { classifyOfficialDocument, nodeDocumentationVersion, nodeDocumentationRoute, matchesNodeDocumentationVersion } = require('./official-document-source');
 
 const SEARCH_NAMES = new Set(['q','query','search','term','keyword','keywords','text','s','searchtext','searchterm']);
 const NOISE_TOKENS = new Set(['the','and','for','with','from','into','api','search','official','documentation','database','portal','data','public','reference','tool']);
@@ -192,10 +193,11 @@ function createCandidate({ target, url, canonicalUrl, title, bodyText, query, pr
 }
 
 async function fetchPage(url, allowedHosts, context, transport) {
+  if (context.signal?.aborted || (Number.isFinite(context.deadline_at) && Date.now() >= context.deadline_at)) throw Object.assign(new Error('official retrieval deadline reached'), {code:'SOURCE_TIMEOUT'});
   const response = await transport(url, {
     allowedHosts: [...allowedHosts],
     maxBytes: 16 * 1024 * 1024,
-    timeoutMs: Math.max(1000, Math.min(12000, Number(context.remaining_ms?.() || 12000))),
+    timeoutMs: Math.max(1, Math.min(12000, Number(context.remaining_ms?.() || 12000))),
     signal: context.signal,
     headers: { Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5' }
   });
@@ -217,6 +219,24 @@ function resolveSeedUrl(target, query) {
 }
 
 async function searchOneTarget(target, query, context, transport = secureGet, sharedSeedCache = null) {
+  const direct = nodeDocumentationRoute(target, query);
+  if (direct?.error_code) throw Object.assign(new Error('ambiguous official document version'), { code: direct.error_code });
+  if (direct) {
+    const response = await fetchPage(direct.url, new Set(['nodejs.org']), context, transport);
+    const raw = response.body.toString('utf8');
+    const title = stripHtml(raw.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
+    const version = nodeDocumentationVersion(title);
+    const main = raw.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] || raw;
+    const bodyText = stripHtml(main);
+    if (classifyOfficialDocument(response.url) !== 'nodejs.org' ||
+        !new URL(response.url).pathname.endsWith('/'+direct.topic+'.html') ||
+        !matchesNodeDocumentationVersion(direct.version, version) ||
+        !(direct.topic==='test' ? /node:test|test runner/i.test(bodyText) : bodyText.toLowerCase().includes('node:'+direct.topic) || title.toLowerCase().includes(direct.topic.replaceAll('_',' ')))) {
+      throw Object.assign(new Error('official document identity or version mismatch'), { code: 'OFFICIAL_DOCUMENT_IDENTITY_MISMATCH' });
+    }
+    const candidate = createCandidate({ target, url: response.url, title, bodyText, query, providerId: 'public-pass-kb-fallback' });
+    return { candidates: candidate ? [Object.freeze({ ...candidate, version, source_family_id: 'nodejs.org', retrieval_trace: Object.freeze({ ...candidate.retrieval_trace, direct_versioned_document: true, requested_version: direct.version }) })] : [], requests: 1 };
+  }
   const seed = new URL(resolveSeedUrl(target, query));
   const allowedHosts = new Set(hostVariants(seed));
   const visited = new Set();
@@ -258,6 +278,7 @@ async function searchOneTarget(target, query, context, transport = secureGet, sh
   const seedScore = contentScore(stripHtml(seedHtml), query);
   const searchUrls = discoverSearchUrls(seedHtml, seedResponse.url, query, allowedHosts);
   let bestSearch = null;
+  const attemptErrors = [];
   for (const searchUrl of searchUrls) {
     try {
       const response = await fetchUnique(searchUrl);
@@ -266,7 +287,7 @@ async function searchOneTarget(target, query, context, transport = secureGet, sh
       const score = contentScore(stripHtml(html), query);
       if (!bestSearch || score > bestSearch.score) bestSearch = { response, html, score };
       if (score >= 1000) break;
-    } catch {}
+    } catch (error) { attemptErrors.push(error); }
   }
 
   const useSeed = seedScore > 0 && (!bestSearch || seedScore >= bestSearch.score);
@@ -281,21 +302,22 @@ async function searchOneTarget(target, query, context, transport = secureGet, sh
       const type = String(response.headers['content-type'] || '').toLowerCase();
       const raw = response.body.toString('utf8');
       const bodyText = type.includes('json') ? jsonText(JSON.parse(raw)) : stripHtml(raw);
-      const candidate = createCandidate({ target, url: response.url, canonicalUrl: link.canonical_url, title: type.includes('html') ? extractTitle(raw, link.anchor || target.kb) : (link.anchor || target.kb), bodyText, query, providerId: 'public-pass-kb-fallback' });
+      const candidate = createCandidate({ target, url: response.url, canonicalUrl: response.url===link.url ? link.canonical_url : response.url, title: type.includes('html') ? extractTitle(raw, link.anchor || target.kb) : (link.anchor || target.kb), bodyText, query, providerId: 'public-pass-kb-fallback' });
       if (candidate) candidates.push(candidate);
       if (candidates.length >= 3) break;
-    } catch {}
+    } catch (error) { attemptErrors.push(error); }
   }
 
-  if (!candidates.length && contentScore(stripHtml(discoveryHtml), query) > 0) {
+  if (!candidates.length && useSeed && !searchUrls.some(url=>url===discoveryUrl) && !/search|lookup|results|query|genindex/i.test(new URL(discoveryUrl).pathname) && !/<form\b[^>]*>[\s\S]*?<input\b[^>]*(?:type=["']?search|name=["']?(?:q|query|search)\b)/i.test(discoveryHtml) && contentScore(stripHtml(discoveryHtml), query) > 0) {
     const candidate = createCandidate({ target, url: discoveryUrl, title: extractTitle(discoveryHtml, target.kb), bodyText: stripHtml(discoveryHtml), query, providerId: 'public-pass-kb-fallback' });
     if (candidate) candidates.push(candidate);
   }
-  return { candidates, requests };
+  if (!candidates.length && attemptErrors.length) throw attemptErrors[0];
+  return { candidates, requests, failure_codes: attemptErrors.map(error => error.code || 'PASS_TARGET_SEARCH_FAILED') };
 }
 
-function selectionPlan(plan) {
-  const querySet = Array.isArray(plan?.query_set) ? plan.query_set : [];
+function selectionPlan(plan, phase='INITIAL') {
+  const querySet = Array.isArray(plan?.query_set) ? plan.query_set : (phase==='REINFORCEMENT' ? plan?.reinforcement_query_set : plan?.primary_query_set) || [];
   return { domain_lens: plan?.domain_lens || null, primary_query_set: querySet, reinforcement_query_set: [] };
 }
 
@@ -310,7 +332,19 @@ function createPassTargetFallbackProvider(options = {}) {
   const transport = options.transport || secureGet;
   const limit = Math.max(1, Math.min(8, Number(options.limit || 4)));
   const searchConcurrency = Math.max(1, Math.min(8, Number(options.search_concurrency || process.env.ASTERA_FALLBACK_SEARCH_CONCURRENCY || 4)));
-  const selectTargets = (plan) => registry.select(selectionPlan(plan), { limit, target_ids: [...ownedTargetIds], binding_required: true });
+  const directTargets = (query) => ownedTargets.filter(target=>nodeDocumentationRoute(target,query?.text));
+  const selectTargets = (plan,phase='INITIAL') => {
+    const selectedPlan=selectionPlan(plan,phase);
+    const direct=[...new Set(selectedPlan.primary_query_set.flatMap(directTargets))];
+    // Without a domain, only a positive, publisher-specific route is sufficient
+    // for this fallback; a generic token match cannot establish a specialist route.
+    if (!selectedPlan.domain_lens?.id) return Object.freeze(direct.slice(0,limit));
+    // Keep the established domain-only eligibility check for generic targets;
+    // actual provider execution ranks the supplied query_set as before.
+    const rankedPlan=Array.isArray(plan?.query_set)?selectedPlan:{...selectedPlan,primary_query_set:[]};
+    const ranked=registry.select(rankedPlan,{limit,target_ids:[...ownedTargetIds],binding_required:true});
+    return Object.freeze([...new Set([...direct,...ranked])].slice(0,limit));
+  };
 
   return Object.freeze({
     provider_id: providerId,
@@ -318,19 +352,22 @@ function createPassTargetFallbackProvider(options = {}) {
     source_family_id: 'public-specialist-kb-target-fallback',
     priority: 95,
     domains: Object.freeze(domains),
-    capabilities: Object.freeze(['NO_REINFORCEMENT']),
+    capabilities: Object.freeze(['NO_REINFORCEMENT','TARGET_MATCHED_ROUTING']),
     routing_terms: Object.freeze([]),
     latency_p50_ms: 1200,
     latency_p95_ms: 6000,
     maximum_cost_minor: 0,
     certified: true,
     kb_target_binding: Object.freeze({ mode: 'UNBOUND_PASS_TARGET_OFFICIAL_SITE_SEARCH', required: true, automatic_target_count: ownedTargets.length, target_ids: Object.freeze([...ownedTargetIds]), catalog_source_ids: Object.freeze([]) }),
-    target_matcher: (plan) => selectTargets(plan),
+    target_matcher: (plan,phase) => selectTargets(plan,phase),
     async search(plan, context = {}) {
       const queries = Array.isArray(plan.query_set) ? plan.query_set : [];
       const targets = selectTargets(plan);
       const seedCache = new Map();
-      const jobs = queries.flatMap((query) => targets.map((target) => ({ query, target })));
+      const jobs = queries.flatMap((query) => {
+        const direct=directTargets(query).filter(target=>targets.includes(target));
+        return (direct.length ? direct : (plan.domain_lens?.id ? targets : [])).map(target=>({query,target}));
+      });
       const executions = await boundedMap(jobs, searchConcurrency, async ({ query, target }) => {
         try {
           const result = await searchOneTarget(target, String(query.text || ''), context, transport, seedCache);
@@ -352,6 +389,7 @@ function createPassTargetFallbackProvider(options = {}) {
           continue;
         }
         state.completed += 1;
+        for (const code of execution.result.failure_codes || []) failures.push(Object.freeze({query_id:execution.query_id,target_id:execution.target_id,code}));
         requests += execution.result.requests;
         state.candidates.push(...execution.result.candidates);
         allCandidates.push(...execution.result.candidates);
@@ -363,20 +401,22 @@ function createPassTargetFallbackProvider(options = {}) {
         const firstFailure = failures.find((item) => item.query_id === queryId);
         return Object.freeze({
           query_id: queryId,
-          retrieval_status: state.candidates.length ? 'FOUND' : (state.failures ? 'RETRIEVAL_FAILED' : 'NOT_FOUND'),
+          retrieval_status: state.candidates.length ? 'FOUND' : (state.failures || !jobs.some(job=>String(job.query.query_id)===queryId) ? 'RETRIEVAL_FAILED' : 'NOT_FOUND'),
           candidate_record_ids: Object.freeze(state.candidates.map((item) => item.canonical_record_id)),
-          error_code: state.candidates.length ? null : (firstFailure?.code || null),
-          endpoint_count: targets.length,
+          error_code: state.candidates.length ? null : (firstFailure?.code || (!jobs.some(job=>String(job.query.query_id)===queryId)?'PASS_TARGET_NO_MATCH':null)),
+          failure_codes: Object.freeze(failures.filter((item) => item.query_id === queryId).map((item) => item.code)),
+          endpoint_count: jobs.filter(job=>String(job.query.query_id)===queryId).length,
           completed_endpoint_count: state.completed
         });
       });
-      const complete = queryResults.filter((item) => item.retrieval_status !== 'RETRIEVAL_FAILED').length;
+      const complete = queryResults.filter((item) => item.retrieval_status !== 'RETRIEVAL_FAILED' && item.failure_codes.length === 0).length;
+      const hasCompletedEndpoint = queryResults.some((item) => item.completed_endpoint_count > 0);
       return Object.freeze({
-        coverage_state: complete === queryResults.length ? 'COMPLETE_FOR_QUERY_SCOPE' : complete ? 'PARTIAL_FOR_QUERY_SCOPE' : 'UNKNOWN',
+        coverage_state: complete === queryResults.length ? 'COMPLETE_FOR_QUERY_SCOPE' : hasCompletedEndpoint ? 'PARTIAL_FOR_QUERY_SCOPE' : 'UNKNOWN',
         candidates: Object.freeze(allCandidates),
         query_results: Object.freeze(queryResults),
         search_targets: Object.freeze(targets),
-        current_watermark: Object.freeze({ provider_id: providerId, completed_at: new Date().toISOString(), coverage_state: complete === queryResults.length ? 'COMPLETE' : complete ? 'PARTIAL' : 'UNKNOWN' }),
+        current_watermark: Object.freeze({ provider_id: providerId, completed_at: new Date().toISOString(), coverage_state: complete === queryResults.length ? 'COMPLETE' : hasCompletedEndpoint ? 'PARTIAL' : 'UNKNOWN' }),
         usage: Object.freeze({ requests, results: allCandidates.length, query_count: queryResults.length, target_count: targets.length, search_concurrency: Math.min(searchConcurrency, Math.max(1, jobs.length)), seed_cache_entries: seedCache.size }),
         failures: Object.freeze(failures)
       });

@@ -175,15 +175,16 @@ class EvidenceSearchApiServer {
   _terminalReplay(job) {
     const latest = this.jobManager.readLatestValidCheckpoint(job.job_id);
     const value = latest.checkpoint?.value;
-    const expectedStage = job.state === 'FINAL_VALID'
-      ? 'FINAL_VALID'
+    const expectedStage = job.state === 'COLLECTION_COMPLETE'
+      ? 'COLLECTION_COMPLETE'
+      : job.state === 'FINAL_VALID' ? 'FINAL_VALID'
       : job.state === 'REJECTED'
         ? 'REJECTED'
         : null;
     const terminalIdentityValid = Boolean(
       expectedStage
       && latest.artifact?.stage === expectedStage
-      && value?.status === expectedStage
+      && (value?.status === expectedStage || (expectedStage==='REJECTED' && typeof value?.status==='string' && value.status.startsWith('REJECTED_')))
     );
     const terminalPayloadValid = Boolean(
       Array.isArray(value?.evidence)
@@ -194,6 +195,7 @@ class EvidenceSearchApiServer {
       && value.query_plan_hash.trim()
       && typeof value.effective_as_of === 'string'
       && value.effective_as_of.trim()
+      && (expectedStage!=='COLLECTION_COMPLETE'||(value.result_mode==='COLLECT_ONLY'&&value.evidence.length===0&&Array.isArray(value.collection?.candidates)&&value.collection.candidate_count===value.collection.candidates.length&&value.collection.decision_authority==='CALLER_AI'&&value.collection.adoption_status==='ASSESSED'&&Array.isArray(value.collection.assessment?.accepted_candidate_ids)&&value.collection.assessment.accepted_candidate_ids.every(id=>value.collection.candidates.some(c=>c.candidate_id===id))))
     );
     if (!terminalIdentityValid || !terminalPayloadValid) {
       const error = new Error('completed evidence job has no valid terminal checkpoint');
@@ -306,6 +308,11 @@ class EvidenceSearchApiServer {
         req.evidenceJobId = activeJob.job_id;
 
         if (started.reusedTerminal) {
+          if(activeJob.state==='COLLECTION_COMPLETE'||payload.result_mode==='COLLECT_ONLY'){
+            const authArtifact=this.jobManager.store.listArtifacts(activeJob.job_id).find(a=>a.stage==='AUTHENTICATED');
+            const authenticated=authArtifact?this.jobManager.spool.read(authArtifact).value:null;
+            if(authenticated?.body_sha256!==sha256(rawBody))throw Object.assign(new Error('collection replay request mismatch'),{code:'EVIDENCE_RECOVERY_REQUEST_MISMATCH'});
+          }
           if (activeJob.state === 'ERROR') {
             const replay = this._errorTerminalReplay(activeJob, identity.request_id);
             return this._json(res, replay.status, replay);
@@ -411,6 +418,7 @@ class EvidenceSearchApiServer {
           job_id: completedJob?.job_id || null,
           status: result.status,
           evidence_count: result.evidence.length,
+          ...(result.collection?{collection_status:result.collection.status,candidate_count:result.collection.candidate_count}:{}),
           initial_score_bp: result.quality.initial.score_bp,
           final_score_bp: result.quality.final.score_bp,
           reinforcement_attempt_count: result.quality.reinforcement_attempt_count,
@@ -421,7 +429,7 @@ class EvidenceSearchApiServer {
     } catch (error) {
       const status = statusForError(error);
       const errorCode = error.code || 'INTERNAL_ERROR';
-      if (this.jobManager && activeJob && !['FINAL_VALID', 'REJECTED', 'ERROR'].includes(activeJob.state)) {
+      if (this.jobManager && activeJob && !['FINAL_VALID', 'COLLECTION_COMPLETE', 'REJECTED', 'ERROR'].includes(activeJob.state)) {
         if (NON_MUTATING_RECOVERY_CONFLICTS.has(errorCode)) {
           try {
             activeJob = this.jobManager.release(activeJob);

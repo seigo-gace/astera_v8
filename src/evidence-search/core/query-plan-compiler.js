@@ -29,16 +29,7 @@ function normalizeText(value) {
 
 function providerSearchText(text) {
   const normalized = normalizeText(text);
-  const cves = [...new Set((normalized.match(/CVE-\d{4}-\d+/gi) || []))];
-  if (cves.length) return cves.join(' ');
-  const ascii = normalized
-    .replace(/VERIFICATION_TARGET/gi, ' ')
-    .replace(/\b(VER|OFFICIAL|PRIMARY|COUNTER|\d{3})\b/gi, ' ')
-    .replace(/[^\x20-\x7E]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (ascii.length >= 3) return ascii;
-  return normalized;
+  return normalized.replace(/^VERIFICATION_TARGET(?:\s*[:=]\s*|\s+)/i, '').trim() || normalized;
 }
 
 function integerInRange(value, field, minimum, maximum, fallback) {
@@ -169,6 +160,9 @@ function compileQueryPlan(payload, context = {}) {
     throw error;
   }
 
+  if(payload.result_mode!==undefined && !['ADOPTED_EVIDENCE','COLLECT_ONLY'].includes(payload.result_mode)){
+    throw Object.assign(new Error('unsupported result_mode'),{code:'INVALID_SEARCH_REQUEST'});
+  }
   const question = normalizeText(payload.question);
   if (!question) {
     const error = new Error('question is required');
@@ -209,8 +203,10 @@ function compileQueryPlan(payload, context = {}) {
     const reinforcement = [];
     for (const alias of aliases) reinforcement.push({ class:'ALIAS_VARIANT', text:alias });
     for (const identifier of identifiers) reinforcement.push({ class:'IDENTIFIER_LOOKUP', text:identifier });
-    reinforcement.push({ class:'OFFICIAL_RECORD_LOOKUP', text:question });
-    reinforcement.push({ class:'INDEPENDENT_ORIGIN_LOOKUP', text:question });
+    // Keep the full original requirements while making the two supplemental
+    // discovery intents genuinely different. Upstream canonical plans are unchanged.
+    reinforcement.push({ class:'OFFICIAL_RECORD_LOOKUP', text:domainId === 'G29' ? `${question} official API reference release notes` : question });
+    reinforcement.push({ class:'INDEPENDENT_ORIGIN_LOOKUP', text:domainId === 'G29' ? `${question} independent implementation examples compatibility` : question });
     primaryQuerySet = [baseQuery];
     reinforcementQuerySet = reinforcement.slice(0, 8).map((query, index) => Object.freeze({
       query_id:`reinforcement_${index + 1}`,
@@ -228,6 +224,7 @@ function compileQueryPlan(payload, context = {}) {
   const plan = {
     schema_version:'astera.evidence-search.query-plan.v2',
     question,
+    ...(payload.result_mode==='COLLECT_ONLY'?{result_mode:'COLLECT_ONLY'}:{}),
     domain_lens: domainLens,
     effective_as_of:String(effectiveAsOf),
     conditions,

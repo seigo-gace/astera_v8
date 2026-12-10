@@ -85,6 +85,7 @@ Canonical architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - [ ] `GET 127.0.0.1:7376/healthz` returns READY/200
 - [ ] Specialist/authoritative retrieval path verified where required
 - [ ] General/current retrieval path verified where required
+- [ ] Caller-AI collection: exact-SHA live collection release gate passes (at least two relevant original publisher hosts and direct KB adoption, truthful partial state); strict complete-coverage smoke and optional GitHub discovery retain actual status; no partial result is described as complete coverage
 - [ ] Retrieval failure and NOT_FOUND remain distinguishable
 - [ ] Retrieved Candidate is not automatically adopted Evidence
 - [ ] Non-final-valid Evidence is not published as adopted Evidence

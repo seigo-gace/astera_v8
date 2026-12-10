@@ -95,6 +95,13 @@ function dualRouteExecutionComplete(routeExecution) {
 function attachDualRouteTrace(result, configuredRoutes = null) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
   const routeExecution = routeExecutionSummary(result);
+  if(result.result_mode==='COLLECT_ONLY'){
+    const complete=dualRouteExecutionComplete(routeExecution);
+    const {result_hash:ignoredResultHash,...base}=result;
+    const collection=complete?base.collection:Object.freeze({...base.collection,status:base.collection.candidate_count?'PARTIAL':'RETRIEVAL_FAILED'});
+    const traced=Object.freeze({...base,collection,route_execution:Object.freeze({...routeExecution,dual_route_complete:complete})});
+    return Object.freeze({...traced,result_hash:sha256(traced)});
+  }
   if (!dualRouteExecutionComplete(routeExecution)) {
     if (!configuredRoutes?.dual_route_ready) {
       fail(

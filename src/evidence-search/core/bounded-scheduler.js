@@ -2,26 +2,34 @@
 
 const { ProviderResilienceController } = require('./provider-resilience');
 
-function withTimeout(promise, ms, label, signal) {
+function withTimeout(run, ms, label, context) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      const error = new Error(`${label} timed out after ${ms}ms`);
-      error.code = 'PROVIDER_TIMEOUT';
-      reject(error);
-    }, ms);
-    const abort = () => {
-      clearTimeout(timer);
-      const error = new Error(`${label} cancelled`);
-      error.code = 'SEARCH_CANCELLED';
-      reject(error);
+    const controller = new AbortController();
+    const parent = context.signal;
+    const deadline = Math.min(Date.now()+ms, context.deadline_at || Infinity);
+    let settled = false, timer;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled=true; clearTimeout(timer); parent?.removeEventListener?.('abort',abort);
+      if (error) { controller.abort(error); reject(error); } else resolve(value);
     };
-    if (signal?.aborted) return abort();
-    signal?.addEventListener?.('abort', abort, { once: true });
-    Promise.resolve(promise).then(
-      (value) => { clearTimeout(timer); signal?.removeEventListener?.('abort', abort); resolve(value); },
-      (error) => { clearTimeout(timer); signal?.removeEventListener?.('abort', abort); reject(error); }
-    );
+    const abort=()=>finish(Object.assign(new Error(label+' cancelled'),{code:'SEARCH_CANCELLED'}));
+    if(parent?.aborted) return abort();
+    parent?.addEventListener?.('abort',abort,{once:true});
+    timer=setTimeout(()=>finish(Object.assign(new Error(label+' timed out'),{code:'PROVIDER_TIMEOUT'})),Math.max(1,deadline-Date.now()));
+    Promise.resolve().then(()=>{
+      if(controller.signal.aborted) throw controller.signal.reason;
+      return run(Object.freeze({...context,signal:controller.signal,deadline_at:deadline,remaining_ms:()=>Math.max(1,deadline-Date.now())}));
+    }).then(value=>finish(null,value),error=>finish(error));
   });
+}
+
+function transportOutcome(value) {
+  const rows=Array.isArray(value?.query_results)?value.query_results:[];
+  if(!rows.length || rows.some(row=>row.retrieval_status!=='RETRIEVAL_FAILED')) return null;
+  const codes=rows.flatMap(row=>[row.error_code,...(row.failure_codes||[])]).filter(Boolean);
+  const retryable=codes.find(code=>/(?:TIMEOUT|ECONN|ENOTFOUND|EAI_AGAIN|RESET|NETWORK|HTTP_429|HTTP_5\d\d|SEARCH_CHALLENGE)/i.test(code));
+  return retryable ? Object.assign(new Error('all provider queries failed'),{code:retryable}) : null;
 }
 
 class BoundedScheduler {
@@ -73,10 +81,10 @@ class BoundedScheduler {
           activeByProvider.set(providerId, current + 1);
           const startedAt = Date.now();
           const timeoutMs = Math.max(1, Math.min(task.timeout_ms, context.remaining_ms?.() || task.timeout_ms));
-          withTimeout(task.run(), timeoutMs, providerId, context.signal)
+          withTimeout(task.run, timeoutMs, providerId, context)
             .then((value) => results.push({
               status: 'FULFILLED', provider: task.provider, value, duration_ms: Date.now() - startedAt,
-              circuit: this.resilience.success(providerId)
+              circuit: transportOutcome(value) ? this.resilience.failure(providerId,transportOutcome(value)) : this.resilience.success(providerId)
             }))
             .catch((error) => results.push({
               status: 'REJECTED', provider: task.provider, error, duration_ms: Date.now() - startedAt,

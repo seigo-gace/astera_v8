@@ -80,6 +80,8 @@ function normalizeQueryResults(result, provider) {
       retrieval_status: retrievalStatus,
       candidate_record_ids: Object.freeze([...(item.candidate_record_ids || [])].map(String).filter(Boolean).sort()),
       error_code: item.error_code == null ? null : String(item.error_code),
+      ...(Array.isArray(item.failure_codes) ? { failure_codes: Object.freeze(item.failure_codes.map(String).filter(code => /^[A-Z0-9_]{1,100}$/.test(code)).slice(0, 128)) } : {}),
+      ...(Array.isArray(item.out_of_scope_records) ? {out_of_scope_records:Object.freeze(item.out_of_scope_records.slice(0,128).filter(x=>x && x.reason==='DIFFERENT_VERIFIED_EDITION').map(x=>Object.freeze({canonical_record_id:String(x.canonical_record_id||''),observed_version:String(x.observed_version||''),requested_version:String(x.requested_version||''),reason:'DIFFERENT_VERIFIED_EDITION'})))} : {}),
       endpoint_count: Number.isInteger(item.endpoint_count) ? item.endpoint_count : null,
       completed_endpoint_count: Number.isInteger(item.completed_endpoint_count) ? item.completed_endpoint_count : null
     });
@@ -88,7 +90,19 @@ function normalizeQueryResults(result, provider) {
 
 function normalizeProviderResult(result, provider) {
   const rawCandidates = Array.isArray(result) ? result : Array.isArray(result?.candidates) ? result.candidates : [];
-  const candidates = rawCandidates.map((raw, index) => normalizeCandidate(raw, provider, index)).filter(Boolean);
+  const boundIds=new Set(provider.kb_target_binding?.target_ids||[]);
+  const targets=(Array.isArray(result?.search_targets)?result.search_targets:[]).filter(t=>boundIds.has(String(t?.target_id)) && t.target_state==='PUBLIC_NO_AUTH' && t.automatic_search_eligible===true);
+  const candidates = rawCandidates.map((raw, index) => {
+    const candidate=normalizeCandidate(raw,provider,index);
+    if(!candidate)return null;
+    // Only runtime registry bindings, never a page's self-declared classification.
+    const exact=targets.find(t=>t.target_id===candidate.source_id);
+    const direct=exact || (targets.length===1 && provider.provider_id!=='public-pass-kb-fallback'?targets[0]:null);
+    if(!direct || !['FREE_OFFICIAL_LIVE','FREE_PROJECTION'].includes(provider.source_class) || !['OFFICIAL','PRIMARY'].includes(candidate.source_role) ||
+       !candidate.excerpt || !candidate.canonical_locator.replayable || !candidate.canonical_locator.url || !candidate.content_hash ||
+       candidate.retrieval_trace?.independence_unverified===true)return candidate;
+    return Object.freeze({...candidate,registered_kb_source:Object.freeze({target_id:direct.target_id,official_url:direct.official_url,name:direct.kb})});
+  }).filter(Boolean);
   return Object.freeze({
     provider_id: provider.provider_id,
     source_class: provider.source_class,

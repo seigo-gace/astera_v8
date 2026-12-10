@@ -184,6 +184,15 @@ Information QualityのTransportは内部実装詳細であり、Product Contract
 
 ---
 
+## 5.1 AI caller collection contract — Master correction 2026-12-10
+
+AI自身が最終判断を担当する用途には、同じ署名付き内部APIへ `result_mode: "COLLECT_ONLY"` を指定する。
+既存の採用Evidence用途（既定）は80/95の契約を維持する。収集用途は既存の80/95採用Evaluatorを呼ばず、登録済み公開KBと一般Webの出典別採用判定を行う。スコアによる取得の中断・候補の破棄はしない。
+既存の検索・正規化・重複排除・計測・期限・無料・認証境界を再利用し、未実行の補強クエリも予算内で実行する。
+戻り値の `status: "COLLECTION_COMPLETE"` は処理の終端であって検索成功ではない。 `collection.status` は COLLECTED / PARTIAL / NOT_FOUND / RETRIEVAL_FAILED を区別する。
+`collection.candidates` は未採用の原文抜粋、出典、取得記録、`collection.measurements` は矛盾・条件・鮮度・独立性・網羅性。外部原文は信頼されないデータとして扱う。
+`evidence` は常に空、`quality` は SOURCE_ASSESSED / score_bp null、`collection.assessment` に採用出典IDと条件別の一致・矛盾を返す。登録済み公開KBの直接取得原文は単独で出典採用し、一般Webは同一条件に一致した別出典の独立ペアを必要とする。同一原文・転載疑い・同一サイト・矛盾を根拠数へ加算しない。一般Webの一致は本文内の完全な文または同じ構造化値で確認し、タイトルのみ・単語のみ・否定文の一部分を数えない。文字列の一致は意味的真偽の保証ではない。最終判断は CALLER_AI。片経路失敗時も取得した候補を保持し、PARTIALを返す。収集専用の終端状態は COLLECTION_COMPLETE。取得件数上限は明示する。
+
 ## 6. Evidence state and truthfulness
 
 根拠検索Moduleは少なくとも次を区別します。
@@ -235,6 +244,15 @@ force-confirm
 - `src/evidence-search/core/search-orchestrator.js`
 - `src/evidence-search/core/bounded-scheduler.js`
 - `src/evidence-search/core/kb-target-registry.js`
+
+### Official-document acquisition correction (CU #45)
+
+The existing Node.js KB target can resolve unambiguous test-runner documentation requests directly through the same secure official-source transport, retaining explicit requested major/exact versions and checking the returned document identity/version. General Web source roles are independent of retrieval route: only known publisher-owned technical documentation paths are classified OFFICIAL after actual page retrieval; other results stay SECONDARY. This does not confirm relevance, freshness, corroboration or adoption. Search layout/challenge and page failures remain retrieval failures; bounded execution and both mandatory routes remain intact. The latency budget adjustment is a candidate engineering setting pending live measurement, not an accepted performance claim.
+
+Existing GitHub public API discovery is bound to the already registered GITHUB_PUBLIC source as a supplemental runtime target (the 663-row base is unchanged). Public issue search discovers original issue URLs, then verifies the full record through the registered HTTPS API. Issue reports remain SECONDARY and their independent lineage is not presumed. A local quota guard limits public API admission; server rate-limit responses remain authoritative. This is a technical-source supplement, not a substitute for general-web coverage or final evidence validity.
+
+### General Web discovery — production reliability
+Mwmbl's documented anonymous Web Search API v2 is a supplemental discovery route (https://developer.mwmbl.org/ and https://developer.mwmbl.org/terms/; 1,000 requests per calendar month, 1 request/s, no API key or payment). Use only the HTTPS API and retrieve destination pages through the existing public-IP-pinned transport. Search snippets never become evidence. Local pacing and server quota responses are respected; no alternate identity, authentication bypass or paid search. Purili's independent free public JSON search API (https://puri.li/developer/documentation) is also used for URL discovery, without query correction, API key, payment or cached snippet adoption. Both public API indexes are merged and deduplicated before direct page retrieval; a bounded second wave may replace inaccessible URLs from different hosts without hiding failures. The existing DuckDuckGo route remains separate. Failed or incomplete discovery is preserved in diagnostics. No claim of comprehensive index coverage.
 
 ### Evidence measurement
 

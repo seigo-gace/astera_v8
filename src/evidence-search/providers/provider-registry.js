@@ -110,6 +110,7 @@ function normalizeProvider(provider, index) {
     interactive_eligible: provider.interactive_eligible !== false,
     supports_idempotency: provider.supports_idempotency === true,
     supports_operation_status: provider.supports_operation_status === true,
+    kb_target_binding:provider.kb_target_binding ? Object.freeze({target_ids:Object.freeze([...(provider.kb_target_binding.target_ids||[])].map(String))}) : null,
     target_matcher: typeof provider.target_matcher === 'function' ? provider.target_matcher.bind(provider) : null,
     search: provider.search.bind(provider),
     revalidate: typeof provider.revalidate === 'function' ? provider.revalidate.bind(provider) : null,
@@ -153,9 +154,11 @@ class ProviderRegistry {
         || provider.capabilities.includes('INITIAL_ONLY')
       )) return false;
 
+      let matchedTargets=false;
       if (provider.target_matcher) {
         const targets = provider.target_matcher(plan, phase);
         if (!Array.isArray(targets) || targets.length === 0) return false;
+        matchedTargets=true;
       }
 
       if (provider.source_class === 'FREE_GENERAL_WEB') return true;
@@ -170,6 +173,7 @@ class ProviderRegistry {
       }
 
       if (allow.size) return true;
+      if (matchedTargets && provider.capabilities.includes('TARGET_MATCHED_ROUTING')) return true;
       if (!provider.routing_terms.length) return false;
       if (!queryText) return false;
       return provider.routing_terms.some((term) => routingTermMatches(queryText, term));

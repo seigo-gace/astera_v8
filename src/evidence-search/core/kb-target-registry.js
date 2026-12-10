@@ -9,7 +9,9 @@ const EXPECTED_HEADER = Object.freeze(['kb', 'official_url', 'genres_csv', 'acce
 const RUNTIME_TARGET_ROWS = Object.freeze([
   Object.freeze(['USGS FDSN Event', 'https://earthquake.usgs.gov/fdsnws/event/1/', 'G05,G21', 'FREE_NO_AUTH', 'PASS']),
   Object.freeze(['PubChem PUG REST', 'https://pubchem.ncbi.nlm.nih.gov/docs/pug-rest', 'G20', 'FREE_NO_AUTH', 'PASS']),
-  Object.freeze(['Art Institute of Chicago API', 'https://api.artic.edu/docs/', 'G16', 'FREE_NO_AUTH', 'PASS'])
+  Object.freeze(['Art Institute of Chicago API', 'https://api.artic.edu/docs/', 'G16', 'FREE_NO_AUTH', 'PASS']),
+  // Existing GITHUB_PUBLIC catalog source; live issue-detail acceptance remains separate.
+  Object.freeze(['GitHub Public Repositories', 'https://github.com/', 'G29,G30,G31,G36,G37', 'FREE_NO_AUTH', 'PARTIAL'])
 ]);
 
 function splitCsv(value) {

@@ -78,3 +78,15 @@ test('caller cancellation does not count as provider circuit failure', async () 
   assert.equal(result[0].circuit.state, 'CLOSED');
   assert.equal(result[0].circuit.consecutive_failures, 0);
 });
+
+test('provider timeout cancels the actual provider signal',async()=>{
+ const scheduler=new BoundedScheduler();let signal;
+ const result=await scheduler.run([{provider:{provider_id:'slow'},timeout_ms:20,run:ctx=>{signal=ctx.signal;return new Promise(resolve=>signal.addEventListener('abort',()=>resolve({late:true}),{once:true}));}}],context());
+ assert.equal(result[0].error.code,'PROVIDER_TIMEOUT');assert.equal(signal.aborted,true);
+});
+test('provider returned retrieval failures do not reset the breaker',async()=>{
+ const scheduler=new BoundedScheduler({failureThreshold:1});const provider={provider_id:'challenge'};let calls=0;
+ const run=async()=>{calls++;return {query_results:[{retrieval_status:'RETRIEVAL_FAILED',error_code:'GENERAL_WEB_SEARCH_CHALLENGE'}]}};
+ const first=await scheduler.run([task(provider,run)],context());assert.equal(first[0].circuit.state,'OPEN');
+ const next=await scheduler.run([task(provider,run)],context());assert.equal(next[0].error.code,'PROVIDER_CIRCUIT_OPEN');assert.equal(calls,1);
+});

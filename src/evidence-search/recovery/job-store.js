@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 
 const TERMINAL_STATES = new Set([
   'FINAL_VALID',
+  'COLLECTION_COMPLETE',
   'REJECTED',
   'ERROR'
 ]);
@@ -18,6 +19,7 @@ const STATE_ORDER = Object.freeze([
   'INITIAL_JUDGED',
   'REINFORCEMENT_COMPLETED',
   'FINAL_JUDGED',
+  'COLLECTION_COMPLETE',
   'FINAL_VALID',
   'REJECTED',
   'ERROR'
@@ -137,7 +139,7 @@ class EvidenceJobStore {
           reinforcement_attempt_count = COALESCE(?, reinforcement_attempt_count),
           error_code = COALESCE(?, error_code),
           updated_at = ?,
-          completed_at = CASE WHEN ? IN ('FINAL_VALID','REJECTED','ERROR') THEN ? ELSE completed_at END
+          completed_at = CASE WHEN ? IN ('FINAL_VALID','COLLECTION_COMPLETE','REJECTED','ERROR') THEN ? ELSE completed_at END
         WHERE job_id = ? AND state_version = ?
       `),
       upsertArtifact: this.db.prepare(`
@@ -165,7 +167,7 @@ class EvidenceJobStore {
           lease_until = ?,
           updated_at = ?
         WHERE job_id = ?
-          AND state NOT IN ('FINAL_VALID','REJECTED','ERROR')
+          AND state NOT IN ('FINAL_VALID','COLLECTION_COMPLETE','REJECTED','ERROR')
           AND (lease_until IS NULL OR lease_until < ?)
       `),
       releaseLease: this.db.prepare(`
@@ -174,7 +176,7 @@ class EvidenceJobStore {
       `),
       listRecoverable: this.db.prepare(`
         SELECT * FROM evidence_jobs
-        WHERE state NOT IN ('FINAL_VALID','REJECTED','ERROR')
+        WHERE state NOT IN ('FINAL_VALID','COLLECTION_COMPLETE','REJECTED','ERROR')
           AND (lease_until IS NULL OR lease_until < ?)
         ORDER BY updated_at ASC
         LIMIT ?

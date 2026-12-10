@@ -8,23 +8,68 @@
     "queryExecutionRecord": {
       "type": "object",
       "additionalProperties": true,
-      "required": ["query_id", "status", "provider_records"],
+      "required": [
+        "query_id",
+        "status",
+        "provider_records"
+      ],
       "properties": {
-        "query_id": { "type": "string", "minLength": 1 },
-        "claim_id": { "type": ["string", "null"] },
-        "role": { "type": ["string", "null"] },
-        "status": { "enum": ["FOUND", "NOT_FOUND", "RETRIEVAL_FAILED"] },
+        "query_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "claim_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "enum": [
+            "FOUND",
+            "NOT_FOUND",
+            "RETRIEVAL_FAILED"
+          ]
+        },
         "provider_records": {
           "type": "array",
           "items": {
             "type": "object",
             "additionalProperties": true,
-            "required": ["provider_id", "status"],
+            "required": [
+              "provider_id",
+              "status"
+            ],
             "properties": {
-              "provider_id": { "type": "string", "minLength": 1 },
-              "status": { "enum": ["FOUND", "NOT_FOUND", "RETRIEVAL_FAILED"] },
-              "error_code": { "type": ["string", "null"] },
-              "candidate_record_ids": { "type": "array", "items": { "type": "string" } }
+              "provider_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "enum": [
+                  "FOUND",
+                  "NOT_FOUND",
+                  "RETRIEVAL_FAILED"
+                ]
+              },
+              "error_code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "candidate_record_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
             }
           }
         }
@@ -51,30 +96,178 @@
     "result_hash"
   ],
   "properties": {
-    "schema_version": { "const": "astera.evidence-search.result.v1" },
-    "request_id": { "type": "string", "minLength": 1 },
-    "caller_id": { "type": "string", "minLength": 1 },
-    "status": { "type": "string", "minLength": 1 },
-    "execution_time": { "type": "string", "format": "date-time" },
-    "effective_as_of": { "type": "string" },
-    "query_plan_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-    "duration_ms": { "type": "integer", "minimum": 0 },
-    "evidence": { "type": "array" },
-    "coverage": { "type": "object" },
-    "quality": { "type": "object" },
+    "schema_version": {
+      "const": "astera.evidence-search.result.v1"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "caller_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "type": "string",
+      "minLength": 1
+    },
+    "execution_time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "effective_as_of": {
+      "type": "string"
+    },
+    "query_plan_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "evidence": {
+      "type": "array"
+    },
+    "coverage": {
+      "type": "object"
+    },
+    "quality": {
+      "type": "object"
+    },
     "query_execution": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["initial", "reinforcement"],
+      "required": [
+        "initial",
+        "reinforcement"
+      ],
       "properties": {
-        "initial": { "type": "array", "items": { "$ref": "#/$defs/queryExecutionRecord" } },
-        "reinforcement": { "type": "array", "items": { "$ref": "#/$defs/queryExecutionRecord" } }
+        "initial": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/queryExecutionRecord"
+          }
+        },
+        "reinforcement": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/queryExecutionRecord"
+          }
+        }
       }
     },
-    "provider_execution": { "type": "object" },
-    "paid_usage_reports": { "type": "array" },
-    "ai_used": { "const": false },
-    "payment_executed": { "const": false },
-    "result_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
-  }
+    "provider_execution": {
+      "type": "object"
+    },
+    "paid_usage_reports": {
+      "type": "array"
+    },
+    "ai_used": {
+      "const": false
+    },
+    "payment_executed": {
+      "const": false
+    },
+    "result_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "route_execution": {
+      "type": "object"
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "idempotent_replay": {
+      "type": "boolean"
+    },
+    "result_mode": {
+      "const": "COLLECT_ONLY"
+    },
+    "collection": {
+      "type": "object",
+      "required": [
+        "decision_authority",
+        "adoption_status",
+        "status",
+        "candidate_count",
+        "candidates",
+        "measurements",
+        "maximum_results",
+        "result_limit_reached",
+        "assessment"
+      ],
+      "properties": {
+        "decision_authority": {
+          "const": "CALLER_AI"
+        },
+        "adoption_status": {
+          "const": "ASSESSED"
+        },
+        "status": {
+          "enum": [
+            "COLLECTED",
+            "PARTIAL",
+            "NOT_FOUND",
+            "RETRIEVAL_FAILED"
+          ]
+        },
+        "candidate_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 128
+        },
+        "candidates": {
+          "type": "array",
+          "maxItems": 128
+        },
+        "measurements": {
+          "type": "object"
+        },
+        "maximum_results": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 128
+        },
+        "result_limit_reached": {
+          "type": "boolean"
+        },
+        "assessment": {
+          "type": "object",
+          "required": [
+            "policy",
+            "decision_authority",
+            "semantic_truth_confirmed",
+            "conditions",
+            "accepted_candidate_ids",
+            "candidate_decisions"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "result_mode"
+        ]
+      },
+      "then": {
+        "required": [
+          "collection"
+        ],
+        "properties": {
+          "status": {
+            "const": "COLLECTION_COMPLETE"
+          },
+          "evidence": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
 }

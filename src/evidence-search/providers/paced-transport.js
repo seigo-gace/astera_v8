@@ -48,4 +48,27 @@ function createPacedTransport(options = {}) {
   };
 }
 
-module.exports = { createPacedTransport, retryAfterMilliseconds };
+// Local admission for published public API quotas; actual server headers remain
+// authoritative. No waiting beyond the request budget and no alternate identities.
+function createQuotaBoundTransport({transport,now=Date.now,limits}){
+  const states=new Map(Object.entries(limits).map(([name,rule])=>[name,{rule,times:[],blockedUntil:0}]));
+  return async function quotaBound(url,options={}){
+    const kind=new URL(url).pathname.startsWith('/search/')?'search':'detail';
+    const state=states.get(kind);
+    if(!state)throw Object.assign(new Error('unconfigured API route'),{code:'SOURCE_QUOTA_ROUTE_INVALID'});
+    const time=now();
+    if(options.signal?.aborted)throw Object.assign(new Error('source cancelled'),{code:'SEARCH_CANCELLED'});
+    state.times=state.times.filter(t=>time-t<state.rule.window_ms);
+    if(time<state.blockedUntil||state.times.length>=state.rule.maximum)throw Object.assign(new Error('public API quota admission denied'),{code:'SOURCE_LOCAL_RATE_LIMIT'});
+    state.times.push(time);
+    const response=await transport(url,options);
+    const remaining=response?.headers?.['x-ratelimit-remaining'];
+    if(response?.status===429||remaining==='0'||remaining===0){
+      const reset=Number(response?.headers?.['x-ratelimit-reset']||0)*1000;
+      state.blockedUntil=Math.max(state.blockedUntil,time+retryAfterMilliseconds(response?.headers,state.rule.window_ms,time),reset);
+    }
+    return response;
+  };
+}
+
+module.exports = { createPacedTransport, retryAfterMilliseconds, createQuotaBoundTransport };
