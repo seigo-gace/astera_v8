@@ -5,7 +5,7 @@ const {compileQueryPlan}=require('./query-plan-compiler');
 const {BoundedScheduler}=require('./bounded-scheduler');
 const {ProviderRegistry}=require('../providers/provider-registry');
 const {normalizeProviderResult}=require('../evidence/normalizer');
-const {deduplicateCandidates}=require('../evidence/deduplicator');
+const {deduplicateCandidates,selectCollectionCandidates}=require('../evidence/deduplicator');
 const {measureConditions}=require('../evidence/condition-matcher');
 const {assessSources}=require('../evidence/source-assessment');
 const {analyzeLineage,compareLineage}=require('../evidence/lineage-matcher');
@@ -120,8 +120,11 @@ class SearchOrchestrator{
         initialExecutions=await executePhase({providers:initialProviders,phase:'INITIAL',plan,context,scheduler:this.scheduler,querySet:plan.primary_query_set});
         throwIfCallerCancelled(outerSignal);
         initialQueryExecution=queryExecution(initialExecutions,plan.primary_query_set);
-        initialCandidates=deduplicateCandidates(collectCandidates(initialExecutions)).slice(0,plan.maximum_results);
+        const rawInitial=collectCandidates(initialExecutions);
+        const selected=collectionOnly?selectCollectionCandidates(rawInitial,plan,initialQueryExecution):null;
+        initialCandidates=selected?selected.candidates:deduplicateCandidates(rawInitial).slice(0,plan.maximum_results);
         initialMeasurements=buildMeasurements({candidates:initialCandidates,plan,executions:initialExecutions,selectedProviders:initialProviders,informationProfile});
+        if(selected)initialMeasurements=Object.freeze({...initialMeasurements,collection_selection:{initial:selected.diagnostics}});
         initialProviderExecution=executionReports(initialExecutions);
         await notifyLifecycle(context,'INITIAL_SEARCH_COMPLETED',{candidates:initialCandidates,measurements:initialMeasurements,provider_execution:initialProviderExecution,query_execution:initialQueryExecution});
       }
@@ -159,12 +162,14 @@ class SearchOrchestrator{
           const reinforcementCandidates=deduplicateCandidates(collectCandidates(reinforcementExecutions));
           const newCorroboration=selectNewCorroboration(initialCandidates,reinforcementCandidates,informationProfile);
           newCorroborationCount=newCorroboration.length;
-          finalCandidates=deduplicateCandidates([...initialCandidates,...reinforcementCandidates]).slice(0,plan.maximum_results);
+          const selected=collectionOnly?selectCollectionCandidates([...initialCandidates,...reinforcementCandidates],plan,[...initialQueryExecution,...reinforcementQueryExecution]):null;
+          finalCandidates=selected?selected.candidates:deduplicateCandidates([...initialCandidates,...reinforcementCandidates]).slice(0,plan.maximum_results);
           newCorroborationCount=newCorroboration.filter(item=>finalCandidates.some(retained=>retained.candidate_id===item.candidate_id)).length;
           const phaseMeasurements=buildMeasurements({candidates:finalCandidates,plan,executions:reinforcementExecutions,selectedProviders:reinforcementProviders,informationProfile});
           finalMeasurements=resumedInitialSearch
             ? Object.freeze({...phaseMeasurements,coverage:combineCoverage(initialMeasurements.coverage,phaseMeasurements.coverage)})
             : buildMeasurements({candidates:finalCandidates,plan,executions:[...initialExecutions,...reinforcementExecutions],selectedProviders:[...initialProviders,...reinforcementProviders],informationProfile});
+          if(selected)finalMeasurements=Object.freeze({...finalMeasurements,collection_selection:{initial:initialMeasurements.collection_selection?.initial||null,final:selected.diagnostics}});
           reinforcementProviderExecution=executionReports(reinforcementExecutions);
           await notifyLifecycle(context,'REINFORCEMENT_COMPLETED',{candidates:finalCandidates,measurements:finalMeasurements,provider_execution:reinforcementProviderExecution,query_execution:reinforcementQueryExecution,new_corroboration_count:newCorroborationCount},{reinforcement_attempt_count:1});
         }

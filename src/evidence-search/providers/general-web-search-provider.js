@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const https = require('node:https');
 const { secureGet, resolvePublicAddress, createPinnedLookup } = require('./secure-http-transport');
 const { boundedMap } = require('../utils/bounded-map');
+const {rankDiscoveryResults,topicMatch}=require('../evidence/deduplicator');
 const { classifyOfficialDocument, nodeDocumentationVersion, nodeDocumentationRoute } = require('./official-document-source');
 
 const SEARCH_ROUTES = Object.freeze([
@@ -414,6 +415,7 @@ function createGeneralWebSearchProvider(options = {}) {
           }
           // Fetch at most two bounded waves. Select new URLs after inaccessible pages,
           // never retry a publisher that refused access. Preserve all observed errors.
+          discovered=rankDiscoveryResults(discovered,text);
           const selected = discovered.slice(0, resultLimit);
           const fetchOne=async (item) => {
             if(context.signal?.aborted)throw Object.assign(new Error('search cancelled'),{code:'SEARCH_CANCELLED'});
@@ -468,9 +470,11 @@ function createGeneralWebSearchProvider(options = {}) {
           };
           const fetched=await Promise.allSettled(selected.map(fetchOne));
           const successCount=fetched.filter(x=>x.status==='fulfilled'&&x.value).length;
-          if(successCount<resultLimit&&!context.signal?.aborted){
+          const relevantCount=fetched.filter(x=>x.status==='fulfilled'&&x.value&&topicMatch(x.value.excerpt,text).relevant).length;
+          const missing=Math.max(resultLimit-successCount,resultLimit-relevantCount);
+          if(missing>0&&!context.signal?.aborted){
             const deniedHosts=new Set(selected.filter((item,i)=>fetched[i].status==='rejected'&&/HTTP_(403|429|451)/.test(String(fetched[i].reason?.code||''))).map(item=>new URL(item.url).hostname));
-            const extra=discovered.slice(resultLimit).filter(item=>!deniedHosts.has(new URL(item.url).hostname)).slice(0,resultLimit-successCount);
+            const extra=discovered.slice(resultLimit).filter(item=>!deniedHosts.has(new URL(item.url).hostname)).slice(0,missing);
             if(extra.length){selected.push(...extra);fetched.push(...await Promise.allSettled(extra.map(fetchOne)));}
           }
           const retrieved = fetched.filter((entry) => entry.status === 'fulfilled' && entry.value).map((entry) => entry.value);

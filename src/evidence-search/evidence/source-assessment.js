@@ -1,6 +1,7 @@
 'use strict';
 const {measureConditions}=require('./condition-matcher');
 const {compareLineage}=require('./lineage-matcher');
+const {candidateRelevance}=require('./deduplicator');
 
 function hostGroup(c){
   try{
@@ -59,12 +60,13 @@ function assessSources(candidates,plan,measurements){
   const edition=plan.conditions.filter(c=>c.required&&c.field==='version'&&c.operator==='EQ');
   const scoped=eligible.filter(c=>!rejectedEdition.has(c.candidate_id)&&edition.every(e=>measureConditions([c],[e])[0].status==='CONFIRMED'));
   const accepted=new Map();
-  for(const c of scoped)if(c.registered_kb_source)accepted.set(c.candidate_id,new Set(['REGISTERED_PUBLIC_KB']));
+  const relevance=new Map(candidates.map(c=>[c.candidate_id,candidateRelevance(c,plan)]));
+  for(const c of scoped)if(c.registered_kb_source&&relevance.get(c.candidate_id).relevant)accepted.set(c.candidate_id,new Set(['REGISTERED_PUBLIC_KB']));
   const pairCache=new Map();
   const conditions=plan.conditions.map(condition=>{
     const m=measureConditions(scoped,[condition])[0];
     const supporting=scoped.filter(c=>m.supporting_candidate_ids.includes(c.candidate_id));
-    const kb=supporting.filter(c=>c.registered_kb_source);
+    const kb=supporting.filter(c=>c.registered_kb_source&&accepted.has(c.candidate_id));
     const general=supporting.filter(c=>!c.registered_kb_source&&c.source_class==='FREE_GENERAL_WEB'&&c.retrieval_trace?.fetched_actual_page===true);
     const pairs=[],matched=new Set();
     const values=general.map(c=>agreementValue(c,condition));
@@ -87,6 +89,6 @@ function assessSources(candidates,plan,measurements){
   });
   return Object.freeze({policy:'REGISTERED_KB_OR_INDEPENDENT_GENERAL_V1',decision_authority:'CALLER_AI',semantic_truth_confirmed:false,conditions,
     accepted_candidate_ids:[...accepted.keys()].sort(),
-    candidate_decisions:candidates.map(c=>({candidate_id:c.candidate_id,status:accepted.has(c.candidate_id)?'ACCEPTED_AS_SOURCE':'REFERENCE_ONLY',reasons:accepted.has(c.candidate_id)?[...accepted.get(c.candidate_id)]:['INSUFFICIENT_OR_OUT_OF_SCOPE']}))});
+    candidate_decisions:candidates.map(c=>({candidate_id:c.candidate_id,status:accepted.has(c.candidate_id)?'ACCEPTED_AS_SOURCE':'REFERENCE_ONLY',reasons:accepted.has(c.candidate_id)?[...accepted.get(c.candidate_id)]:c.registered_kb_source&&!relevance.get(c.candidate_id).relevant?['REGISTERED_KB_RELEVANCE_UNCONFIRMED']:['INSUFFICIENT_OR_OUT_OF_SCOPE'],relevance:{core_matches:relevance.get(c.candidate_id).core_matches,topic_matches:relevance.get(c.candidate_id).topic_matches,topic_term_count:relevance.get(c.candidate_id).topic_term_count,topic_relevant:relevance.get(c.candidate_id).topic_relevant}}))});
 }
 module.exports={assessSources,independentPair};

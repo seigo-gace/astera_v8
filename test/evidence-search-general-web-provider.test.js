@@ -141,3 +141,15 @@ test('independent public discovery APIs combine distinct original URLs and fill 
  const result=await provider.search({query_set:[{query_id:'q1',text:'technical subject'}]});
  assert.equal(result.candidates.length,2);assert.equal(calls.length,3);assert.equal(result.coverage_state,'PARTIAL_FOR_QUERY_SCOPE');assert.ok(result.query_results[0].failure_codes.includes('GENERAL_WEB_PAGE_HTTP_403'));assert.equal(result.query_results[0].retrieval_status,'FOUND');
 });
+
+test('weak first-wave pages trigger bounded additional retrieval, using metadata only to rank URLs',async()=>{
+ const urls=['https://other.example/a','https://other.example/b','https://specific.example/a','https://second.example/b'];
+ const payload=results=>({status:200,headers:{},body:Buffer.from(JSON.stringify({results}))});
+ const called=[];
+ const provider=createGeneralWebSearchProvider({resultLimit:2,searchGet:async()=>{throw Error('unexpected DDG');},
+  mwmblGet:async()=>payload(urls.map((url,i)=>({url,title:i===2?'JavaScript single-threaded language':'Other subject'}))),
+  pageGet:async url=>{called.push(url);return {url,status:200,headers:{'content-type':'text/html'},body:Buffer.from('<title>Original source</title><main>'+ (url===urls[2]||url===urls[3]?'JavaScript is a single-threaded language. A detailed discussion of execution and the event loop follows.':'This public document explains another subject with enough text to be retrieved as an original page but no matching topic.')+'</main>')};}});
+ const result=await provider.search({query_set:[{query_id:'q1',text:'JavaScript is a single-threaded language'}]});
+ assert.equal(called[0],urls[2]);assert.ok(called.includes(urls[3]));assert.ok(called.length<=4);
+ assert.ok(result.candidates.some(x=>x.canonical_url===urls[2]));assert.ok(result.candidates.some(x=>x.canonical_url===urls[3]));
+});

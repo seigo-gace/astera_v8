@@ -70,3 +70,27 @@ test('missing numeric values, booleans and empty text do not satisfy evidence co
  const c=compileQueryPlan({question:'measure value',conditions:[{class:'CORE',field:'fields.value',operator:'GTE',expected_value:0}]}).conditions;
  assert.deepEqual(measureConditions([candidate('zero','a.example','zero',{fields:{value:0}})],c)[0].supporting_candidate_ids,['zero']);
 });
+
+test('unrelated KB is reference only, relevant KB is adopted singly',()=>{
+ const p=compileQueryPlan({question:'JavaScript is a single-threaded language',result_mode:'COLLECT_ONLY'});
+ const bad=candidate('bad','go.dev','The Go programming language project.',{registered_kb_source:{target_id:'go'},source_class:'FREE_OFFICIAL_LIVE'});
+ const good=candidate('good','tc39.es','JavaScript is a single-threaded language. Details follow.',{registered_kb_source:{target_id:'js'},source_class:'FREE_OFFICIAL_LIVE'});
+ const r=assess([bad,good],p);assert.deepEqual(r.accepted_candidate_ids,['good']);assert.equal(r.candidate_decisions[0].reasons[0],'REGISTERED_KB_RELEVANCE_UNCONFIRMED');
+});
+test('collection cap preserves two independent general originals, relevant KB and counter material',()=>{
+ const {selectCollectionCandidates}=require('../src/evidence-search/evidence/deduplicator');
+ const p=compileQueryPlan({question:statement,result_mode:'COLLECT_ONLY',maximum_results:4});
+ const official=Array.from({length:10},(_,i)=>candidate('kb'+i,'kb'+i+'.example','Unrelated public official document.',{registered_kb_source:{target_id:'k'+i},source_class:'FREE_OFFICIAL_LIVE',source_role:'OFFICIAL'}));
+ const a=candidate('a','alpha.example',statement+'. First report explains nested asynchronous cases using the command-line interface.');
+ const b=candidate('b','beta.example','A different investigation reproduces the behavior. '+statement+'. They discuss isolation and setup.');
+ const relevant=candidate('k','nodejs.org',statement+'. Official record.',{registered_kb_source:{target_id:'node'},source_class:'FREE_OFFICIAL_LIVE',source_role:'OFFICIAL'});
+ const counter=candidate('counter','gamma.example','Counterexample of nested test behavior.');
+ const selected=selectCollectionCandidates([...official,a,b,relevant,counter],p,[{role:'COUNTER',provider_records:[{candidate_record_ids:[counter.canonical_record_id]}]}]);
+ assert.deepEqual(new Set(selected.candidates.map(x=>x.candidate_id)),new Set(['a','b','k','counter']));
+ assert.equal(selected.diagnostics.by_route.GENERAL_WEB.retained,3);assert.equal(selected.diagnostics.omitted,10);
+});
+test('topic matching respects term boundaries and hyphen variants',()=>{
+ const {topicMatch}=require('../src/evidence-search/evidence/deduplicator');
+ assert.equal(topicMatch('JavaScript runs on an engine','Java').relevant,false);
+ assert.equal(topicMatch('JavaScript is a single threaded language','JavaScript is a single-threaded language').relevant,true);
+});
