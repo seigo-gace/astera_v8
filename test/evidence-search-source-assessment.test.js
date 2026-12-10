@@ -58,3 +58,15 @@ test('different Japanese corporate domains can corroborate while subdomains are 
  assert.deepEqual(assess([a,b]).accepted_candidate_ids,['a','b']);
  assert.deepEqual(assess([a,c]).accepted_candidate_ids,[]);
 });
+
+test('missing numeric values, booleans and empty text do not satisfy evidence conditions',()=>{
+ const {measureConditions}=require('../src/evidence-search/evidence/condition-matcher');
+ for(const [operator,value] of [['GTE',0],['LTE',0],['BETWEEN',[-1,1]],['EQ',null],['CONTAINS','']]){
+   const condition=compileQueryPlan({question:'measure value',conditions:[{class:'CORE',field:'fields.value',operator,expected_value:value}]}).conditions;
+   const xs=[candidate('a','a.example','a',{fields:{value:null}}),candidate('b','b.example','b',{fields:{value:''}}),candidate('c','c.example','c',{fields:{value:false}})];
+   if(operator==='EQ')xs.pop();
+   assert.deepEqual(measureConditions(xs,condition)[0].supporting_candidate_ids,[],operator);
+ }
+ const c=compileQueryPlan({question:'measure value',conditions:[{class:'CORE',field:'fields.value',operator:'GTE',expected_value:0}]}).conditions;
+ assert.deepEqual(measureConditions([candidate('zero','a.example','zero',{fields:{value:0}})],c)[0].supporting_candidate_ids,['zero']);
+});

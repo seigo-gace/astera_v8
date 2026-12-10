@@ -74,12 +74,16 @@ function routeExecutionSummary(result) {
     provider_count: records.length,
     fulfilled_count: records.filter((item) => item.status === 'FULFILLED').length,
     rejected_count: records.filter((item) => item.status !== 'FULFILLED').length,
+    retrieval_found_count: records.filter(item => item.retrieval_state === 'FOUND' || (item.query_results || []).some(q => q.retrieval_status === 'FOUND')).length,
+    retrieval_failed_count: records.filter(item => item.status !== 'FULFILLED' || item.retrieval_state === 'RETRIEVAL_FAILED').length,
+    retrieval_partial_count: records.filter(item => item.retrieval_state === 'PARTIAL').length,
     provider_ids: Object.freeze(records.map((item) => item.provider_id))
   });
   const distinctProviderIds = new Set(initial.map((item) => String(item?.provider_id || '').trim()).filter(Boolean));
   return Object.freeze({
     specialist_authoritative: summarize(specialist),
     general_current: summarize(generalCurrent),
+    general_web: summarize(initial.filter(item => item.source_class === 'FREE_GENERAL_WEB')),
     distinct_provider_count: distinctProviderIds.size
   });
 }

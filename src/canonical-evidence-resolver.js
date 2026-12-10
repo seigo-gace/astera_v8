@@ -15,25 +15,25 @@ const SEARCH_STATES = Object.freeze({
 
 function collectProviderErrorCodes(packet = {}) {
   const codes = [];
+  const append = item => {
+    if (item?.error_code) codes.push(String(item.error_code));
+    if (Array.isArray(item?.failure_codes)) codes.push(...item.failure_codes.map(String));
+  };
   const providerRuns = [
     ...(Array.isArray(packet.provider_execution?.initial) ? packet.provider_execution.initial : []),
     ...(Array.isArray(packet.provider_execution?.reinforcement) ? packet.provider_execution.reinforcement : [])
   ];
   for (const run of providerRuns) {
-    if (run?.error_code) codes.push(String(run.error_code));
-    for (const query of run?.query_results || []) {
-      if (query?.error_code) codes.push(String(query.error_code));
-    }
+    append(run);
+    for (const query of run?.query_results || []) append(query);
   }
   const queryRuns = [
     ...(Array.isArray(packet.query_execution?.initial) ? packet.query_execution.initial : []),
     ...(Array.isArray(packet.query_execution?.reinforcement) ? packet.query_execution.reinforcement : [])
   ];
   for (const query of queryRuns) {
-    if (query?.error_code) codes.push(String(query.error_code));
-    for (const record of query?.provider_records || []) {
-      if (record?.error_code) codes.push(String(record.error_code));
-    }
+    append(query);
+    for (const record of query?.provider_records || []) append(record);
   }
   return codes.map((code) => code.toUpperCase());
 }
@@ -58,8 +58,14 @@ function executionSummary(packet = {}) {
     ...(Array.isArray(packet.query_execution?.initial) ? packet.query_execution.initial : []),
     ...(Array.isArray(packet.query_execution?.reinforcement) ? packet.query_execution.reinforcement : [])
   ];
-  const fulfilled = providerRuns.filter((item) => String(item.status || '').toUpperCase() === 'FULFILLED').length;
-  const failed = providerRuns.filter((item) => String(item.status || '').toUpperCase() !== 'FULFILLED').length;
+  const transportFulfilled = item => String(item.status || '').toUpperCase() === 'FULFILLED';
+  const retrievalFailed = item => item.retrieval_state === 'RETRIEVAL_FAILED' ||
+    (Array.isArray(item.query_results) && item.query_results.length > 0 &&
+      item.query_results.every(q => q.retrieval_status === 'RETRIEVAL_FAILED'));
+  const retrievalPartial = item => item.retrieval_state === 'PARTIAL' ||
+    (item.query_results || []).some(q => q.retrieval_status === 'RETRIEVAL_FAILED' || q.failure_codes?.length);
+  const fulfilled = providerRuns.filter(item => transportFulfilled(item) && !retrievalFailed(item)).length;
+  const failed = providerRuns.filter(item => !transportFulfilled(item) || retrievalFailed(item) || retrievalPartial(item)).length;
   const found = queryRuns.filter((item) => String(item.status || '').toUpperCase() === 'FOUND').length;
   const notFound = queryRuns.filter((item) => String(item.status || '').toUpperCase() === 'NOT_FOUND').length;
   const queryFailed = queryRuns.filter((item) => String(item.status || '').toUpperCase() === 'RETRIEVAL_FAILED').length;
@@ -80,7 +86,7 @@ function deriveSearchState(packet = {}) {
   if (String(packet.status || '').toUpperCase() === 'NOT_REQUIRED') return SEARCH_STATES.NOT_REQUIRED;
   const summary = executionSummary(packet);
   if (summary.provider_attempt_count === 0) return SEARCH_STATES.NOT_EXECUTED;
-  if (isExternalAccessFailure(packet)) return SEARCH_STATES.EXTERNAL;
+  if (summary.evidence_count === 0 && isExternalAccessFailure(packet)) return SEARCH_STATES.EXTERNAL;
   if (summary.provider_fulfilled_count === 0) return SEARCH_STATES.FAILED;
   if (summary.evidence_count > 0) {
     if (summary.provider_failed_count || summary.query_failed_count) return SEARCH_STATES.PARTIAL;
