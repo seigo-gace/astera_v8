@@ -77,12 +77,19 @@ function selectCollectionCandidates(input,plan,queryExecution=[]){
 }
 function rankDiscoveryResults(results,query){
  // Search metadata selects URLs only; it is never evidence.
- const scored=results.map((item,i)=>({item,i,score:topicMatch(item.title+' '+item.url,query).score}));
- scored.sort((a,b)=>b.score-a.score||a.i-b.i);
- const seen=new Set(),first=[],rest=[];
+ const scored=results.map((item,i)=>{
+   const headline=topicMatch(item.title+' '+item.url,query);
+   const description=topicMatch(item.discovery_text,query);
+   const combined=topicMatch(item.title+' '+item.url+' '+String(item.discovery_text||''),query);
+   // Metadata only ranks acquisition, never enters the evidence excerpt.
+   return {item,i,relevant:combined.relevant,score:combined.score*100+headline.score*10+description.score};
+ });
+ scored.sort((a,b)=>Number(b.relevant)-Number(a.relevant)||b.score-a.score||a.i-b.i);
+ const seen=new Set(),relevantFirst=[],relevantRest=[],otherFirst=[],otherRest=[];
  for(const x of scored){let h;try{h=new URL(x.item.url).hostname.replace(/^www\./,'');}catch{h=x.item.url;}
+   const first=x.relevant?relevantFirst:otherFirst,rest=x.relevant?relevantRest:otherRest;
    if(seen.has(h))rest.push(x.item);else{seen.add(h);first.push(x.item);}
  }
- return [...first,...rest];
+ return [...relevantFirst,...relevantRest,...otherFirst,...otherRest];
 }
 module.exports = { deduplicateCandidates,queryTerms,topicMatch,candidateRelevance,selectCollectionCandidates,rankDiscoveryResults };

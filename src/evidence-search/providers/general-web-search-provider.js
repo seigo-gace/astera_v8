@@ -317,7 +317,7 @@ function createMwmblDiscovery({transport=secureGet,now=Date.now,wait=ms=>new Pro
         if(typeof row?.url!=='string'||typeof row?.title!=='string')continue;
         const url=normalizeResultUrl(row.url);if(!url||seen.has(url))continue;
         const title=String(row.title).trim().slice(0,600);if(!title)continue;
-        seen.add(url);results.push(Object.freeze({engine:'MWMBL_PUBLIC_API_V2',url,title,rank:results.length+1}));
+        seen.add(url);results.push(Object.freeze({engine:'MWMBL_PUBLIC_API_V2',url,title,discovery_text:discoveryText(row),rank:results.length+1}));
         if(results.length>=12)break;
       }
       if(data.results.length&&!results.length)throw error('MWMBL_RESULTS_UNUSABLE');
@@ -343,7 +343,7 @@ function createPuriliDiscovery(transport=secureGet){
       if(typeof row?.url!=='string'||typeof row?.title!=='string')continue;
       const url=normalizeResultUrl(row.url);if(!url||seen.has(url))continue;
       const title=row.title.trim().slice(0,600);if(!title)continue;
-      seen.add(url);results.push(Object.freeze({engine:'PURILI_PUBLIC_API',url,title,rank:results.length+1}));
+      seen.add(url);results.push(Object.freeze({engine:'PURILI_PUBLIC_API',url,title,discovery_text:discoveryText(row),rank:results.length+1}));
       if(results.length>=12)break;
     }
     if(data.results.length&&!results.length)throw fail('PURILI_RESULTS_UNUSABLE');
@@ -351,6 +351,10 @@ function createPuriliDiscovery(transport=secureGet){
   };
 }
 const defaultPuriliDiscovery=createPuriliDiscovery();
+function discoveryText(row){
+  // Provider metadata is untrusted, bounded and used only to select URLs.
+  return [row.content,row.snippet,row.description].filter(v=>typeof v==='string').map(v=>v.slice(0,1200)).join(' ').slice(0,1200);
+}
 function mergeDiscoveryResults(groups){
   const seen=new Set(),merged=[];
   const n=Math.max(0,...groups.map(g=>g.length));

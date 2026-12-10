@@ -153,3 +153,19 @@ test('weak first-wave pages trigger bounded additional retrieval, using metadata
  assert.equal(called[0],urls[2]);assert.ok(called.includes(urls[3]));assert.ok(called.length<=4);
  assert.ok(result.candidates.some(x=>x.canonical_url===urls[2]));assert.ok(result.candidates.some(x=>x.canonical_url===urls[3]));
 });
+
+
+test('discovery descriptions prioritize actual page fetch without becoming evidence',async()=>{
+ const claim='JavaScript is a single-threaded language';
+ const urls=['https://unrelated.example/a','https://relevant.example/b','https://other.example/c'];
+ const rows=[{url:urls[0],title:'Threaded Rust application'},{url:urls[1],title:'Runtime introduction',content:claim+' DISCOVERY_METADATA_ONLY'},{url:urls[2],title:'Programming language index'}];
+ const fetched=[];
+ const provider=createGeneralWebSearchProvider({resultLimit:1,searchGet:async()=>{throw Error('unexpected DDG');},
+  mwmblGet:async()=>({status:200,headers:{},body:Buffer.from(JSON.stringify({results:rows}))}),
+  pageGet:async url=>{fetched.push(url);return {url,status:200,headers:{'content-type':'text/html'},body:Buffer.from('<title>Original</title><main>JavaScript is a single-threaded language. This independent publisher explains the execution model with a detailed example.</main>')};}});
+ const result=await provider.search({query_set:[{query_id:'q1',text:claim}]});
+ assert.equal(fetched[0],urls[1]);
+ assert.equal(result.candidates[0].canonical_url,urls[1]);
+ assert.doesNotMatch(result.candidates[0].excerpt,/DISCOVERY_METADATA_ONLY/);
+ assert.equal(result.candidates[0].retrieval_trace.search_result_used_as_evidence,false);
+});
