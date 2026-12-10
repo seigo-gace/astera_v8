@@ -27,3 +27,23 @@ test('local admission respects public search quotas without retrying',async()=>{
  await get('https://api.github.com/search/issues');await assert.rejects(get('https://api.github.com/search/repositories'),{code:'SOURCE_LOCAL_RATE_LIMIT'});
  assert.equal(calls,1);time+=60000;await get('https://api.github.com/search/issues');assert.equal(calls,2);
 });
+
+test('registered repository provider selects its exact bound target for declared technical routing terms without a domain',()=>{
+ const {KbTargetRegistry}=require('../src/evidence-search/core/kb-target-registry');
+ const {attachKbTargets}=require('../src/evidence-search/providers/kb-target-aware-provider');
+ const registry=KbTargetRegistry.load();
+ const p=attachKbTargets({...provider(async()=>response(issueUrl,detail)),routing_terms:['node','github']},registry,{requireBinding:true,catalogSources:[{source_id:'GITHUB_PUBLIC',official_url:'https://github.com/',name:'GitHub Public Repositories'}]});
+ const plan={primary_query_set:[{text:'Node.js v22.14.0 test runner node:test'}]};
+ assert.equal(p.target_matcher(plan).length,1);
+ assert.equal(p.target_matcher({primary_query_set:[{text:'volcanic eruptions'}]}).length,0);
+});
+test('future dated material and version-only pointers cannot certify freshness',()=>{
+ const {measureFreshness}=require('../src/evidence-search/evidence/freshness-measurer');
+ const plan={effective_as_of:'2026-01-01T12:00:00Z'},policy={class:'REALTIME'};
+ const future=measureFreshness([{candidate_id:'x',updated_at:'2026-01-02T00:00:00Z',retrieval_trace:{current_pointer_verified:true}}],plan,policy);
+ assert.equal(future.overall_state,'STALE');
+ assert.equal(future.measurements[0].state,'OUT_OF_AS_OF_SCOPE');
+ const version=measureFreshness([{candidate_id:'y',version:'22',updated_at:'2026-01-01T12:00:00Z'}],plan,policy);
+ assert.equal(version.overall_state,'METADATA_ONLY');
+ assert.equal(measureFreshness([{candidate_id:'z'}],plan,policy).overall_state,'UNKNOWN');
+});

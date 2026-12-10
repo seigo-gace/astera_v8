@@ -15,10 +15,11 @@ function measureFreshness(candidates, plan, policy = {}) {
   const currentRequired = policy.current_required === true || policyClass === 'REALTIME' || policyClass === 'FREQUENT';
   const measurements = candidates.map((candidate) => {
     const observed = parseTime(candidate.updated_at) ?? parseTime(candidate.published_at);
-    const ageMs = observed == null ? null : Math.max(0, effective - observed);
-    const pointerVerified = candidate.retrieval_trace?.current_pointer_verified === true || Boolean(candidate.revision_id || candidate.version);
+    const ageMs = observed == null || observed > effective ? null : effective - observed;
+    const pointerVerified = candidate.retrieval_trace?.current_pointer_verified === true;
     let state = 'UNKNOWN';
-    if (policyClass === 'IMMUTABLE' && candidate.content_hash && (candidate.version || candidate.revision_id)) state = 'IDEAL';
+    if (observed != null && observed > effective) state = 'OUT_OF_AS_OF_SCOPE';
+    else if (policyClass === 'IMMUTABLE' && candidate.content_hash && (candidate.version || candidate.revision_id)) state = 'IDEAL';
     else if (ageMs != null && ageMs <= idealWindowMs && (!currentRequired || pointerVerified)) state = 'IDEAL';
     else if (ageMs != null && ageMs <= staleCeilingMs && (!currentRequired || pointerVerified)) state = 'WITHIN_CEILING';
     else if (ageMs != null && ageMs <= staleCeilingMs) state = 'METADATA_ONLY';
@@ -29,8 +30,8 @@ function measureFreshness(candidates, plan, policy = {}) {
   const overallState = !measurements.length ? 'UNKNOWN'
     : states.every((state) => state === 'IDEAL') ? 'IDEAL'
       : states.every((state) => state === 'IDEAL' || state === 'WITHIN_CEILING') ? 'WITHIN_CEILING'
-        : states.some((state) => state === 'STALE') ? 'STALE'
-          : 'METADATA_ONLY';
+        : states.some((state) => state === 'STALE' || state === 'OUT_OF_AS_OF_SCOPE') ? 'STALE'
+          : states.every((state) => state === 'UNKNOWN') ? 'UNKNOWN' : 'METADATA_ONLY';
   return Object.freeze({ policy_class: policyClass, current_required: currentRequired, ideal_window_ms: idealWindowMs, stale_ceiling_ms: staleCeilingMs, overall_state: overallState, measurements: Object.freeze(measurements) });
 }
 

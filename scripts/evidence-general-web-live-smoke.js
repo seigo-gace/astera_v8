@@ -4,7 +4,18 @@ const { createGeneralWebSearchProvider } = require('../src/evidence-search/provi
 const { normalizeProviderResult } = require('../src/evidence-search/evidence/normalizer');
 const { classifyOfficialDocument } = require('../src/evidence-search/providers/official-document-source');
 const { KbTargetRegistry } = require('../src/evidence-search/core/kb-target-registry');
-const { createPassTargetFallbackProvider } = require('../src/evidence-search/providers/pass-target-fallback-provider');
+const { assembleRuntimeProviders } = require('../src/evidence-search/providers/runtime-provider-assembly');
+const {loadEvidenceProviders,readConfig}=require('../src/evidence-search/providers/config-loader');
+const {loadEvidenceSourceCatalog}=require('../src/evidence-search/providers/source-catalog');
+const {attachKbTargetsToProviders}=require('../src/evidence-search/providers/kb-target-aware-provider');
+const {compileQueryPlan}=require('../src/evidence-search/core/query-plan-compiler');
+function buildRuntime() {
+  const path=require('node:path');
+  const {absolute,parsed}=readConfig(path.join(__dirname,'..','config','evidence-providers.public.json'));
+  const registry=KbTargetRegistry.load();
+  const dedicatedProviders=attachKbTargetsToProviders(loadEvidenceProviders({configFile:absolute}),registry,{providerDefinitions:parsed.providers,sourceCatalog:loadEvidenceSourceCatalog(absolute,parsed.source_catalog),requireBinding:true,limit:32});
+  return assembleRuntimeProviders({registry,dedicatedProviders,generalWebOptions:{resultLimit:4}});
+}
 const createEvidenceSearchModule = require('../src/evidence-search/module');
 
 async function runGeneral() {
@@ -51,15 +62,12 @@ async function runGeneral() {
     clearTimeout(timer);
   }
 }
-async function runVersionedNode() {
-  // Representative version-specific request; not a replay of the historical Lord request.
-  const registry = KbTargetRegistry.load();
-  const target = registry.targets.find(t => t.kb === 'Node.js API Documentation Search' && t.automatic_search_eligible);
-  if (!target) throw new Error('registered official Node target missing');
-  const official = createPassTargetFallbackProvider({ registry, target_ids:registry.targets.filter(t=>t.automatic_search_eligible).map(t=>t.target_id), limit:4 });
-  const general = createGeneralWebSearchProvider({ resultLimit:4 });
+async function runVersionedNode(runtime) {
+  // Representative version-specific request through the complete runtime assembly, not historical replay.
+  const official = runtime.fallbackProvider;
+  if (!official || runtime.remainingUnboundTargetIds.length) throw new Error('runtime binding incomplete');
   const requestId = 'live-node-versioned-' + Date.now();
-  const {result} = await createEvidenceSearchModule({providers:[official,general]}).execute({
+  const {result} = await createEvidenceSearchModule({providers:runtime.providers}).execute({
     schema_version:'astera.evidence-search.module-request.v1', operation:'SEARCH_EVIDENCE',
     context:{request_id:requestId},
     payload:{request_id:requestId, question:'Node.js v22.14.0 test runner node:test', domain_lens:{id:'G29'},
@@ -73,17 +81,12 @@ async function runVersionedNode() {
   if (!records.includes(expected) || !result.route_execution.specialist_authoritative.attempted || !result.route_execution.general_current.attempted || result.route_execution.distinct_provider_count < 2) throw new Error('versioned official acquisition or dual-route execution failed');
   if (result.status !== 'FINAL_VALID' && result.evidence.length !== 0) throw new Error('non-final evidence leaked');
   console.log('VERSIONED_NODE_LIVE_ACQUISITION_OK');
+  if (!result.provider_execution.initial.some(x => x.provider_id === 'github-public-repositories')) throw new Error('registered GitHub provider not selected in full runtime');
+  if (result.status !== 'FINAL_VALID') throw new Error('full runtime evidence acceptance failed: '+result.status);
+  console.log('VERSIONED_NODE_LIVE_FINAL_VALID_OK');
 }
-async function runGithub(){
-  const path=require('node:path');
-  const {loadEvidenceProviders,readConfig}=require('../src/evidence-search/providers/config-loader');
-  const {loadEvidenceSourceCatalog}=require('../src/evidence-search/providers/source-catalog');
-  const {attachKbTargetsToProviders}=require('../src/evidence-search/providers/kb-target-aware-provider');
-  const {compileQueryPlan}=require('../src/evidence-search/core/query-plan-compiler');
-  const {absolute,parsed}=readConfig(path.join(__dirname,'..','config','evidence-providers.public.json'));
-  const registry=KbTargetRegistry.load();
-  const providers=attachKbTargetsToProviders(loadEvidenceProviders({configFile:absolute}),registry,{providerDefinitions:parsed.providers,sourceCatalog:loadEvidenceSourceCatalog(absolute,parsed.source_catalog),requireBinding:true,limit:32});
-  const provider=providers.find(p=>p.provider_id==='github-public-repositories');
+async function runGithub(runtime){
+  const provider=runtime.providers.find(p=>p.provider_id==='github-public-repositories');
   const plan=compileQueryPlan({question:'repo:nodejs/node "test runner"',domain_lens:{id:'G29'}});
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000),deadline=Date.now()+15000;
   try{
@@ -94,7 +97,13 @@ async function runGithub(){
     console.log('GITHUB_PUBLIC_ORIGINAL_ACQUISITION_OK');
   }finally{clearTimeout(timer);}
 }
-Promise.allSettled([runGeneral(),runVersionedNode(),runGithub()]).then(results=>{
+const runtime=buildRuntime();
+// Share quota and avoid simultaneous GitHub searches against the same public allowance.
+const integrated = Promise.allSettled([runVersionedNode(runtime)]).then(async ([first]) => {
+  const [second]=await Promise.allSettled([runGithub(runtime)]);
+  return [first,second];
+});
+Promise.all([Promise.allSettled([runGeneral()]),integrated]).then(parts=>parts.flat()).then(results=>{
   for (const [index,result] of results.entries()) if(result.status==='rejected') {
     console.error(JSON.stringify({case:['general','versioned-node','github-public-original'][index],status:'FAILED',error:result.reason?.message,code:result.reason?.code||null}));
     process.exitCode=1;

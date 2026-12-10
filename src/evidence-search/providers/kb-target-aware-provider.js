@@ -6,6 +6,8 @@ const {
   normalizeBindingUrl
 } = require('../core/kb-target-registry');
 
+const { normalizeRoutingTerm, routingTermMatches } = require('./provider-registry');
+
 const BINDING_MODE = 'EXACT_OR_EXPLICIT_ALIAS_OR_CANONICAL_NAME_SAME_AUTHORITY_UNIQUE';
 const EXPLICIT_SOURCE_TARGET_URL_ALIASES = Object.freeze({
   GEMET: Object.freeze(['https://www.eionet.europa.eu/gemet/en/search/']),
@@ -135,14 +137,18 @@ function attachKbTargets(provider, registry, options = {}) {
   const boundTargetIds = Object.freeze(allAutomaticBoundTargets.map((target) => String(target.target_id)));
   const originalSearch = provider.search.bind(provider);
 
-  const selectBoundTargets = (plan, phase = 'INITIAL') => registry.select(
-    selectionPlan(plan, phase),
-    {
-      limit,
-      target_ids: boundTargetIds,
-      binding_required: requireBinding
-    }
-  );
+  const selectBoundTargets = (plan, phase = 'INITIAL') => {
+    const scoped = selectionPlan(plan, phase);
+    const binding = { limit, target_ids: boundTargetIds, binding_required: requireBinding };
+    const selected = registry.select(scoped, binding);
+    // A broad, already bound repository index is not named after each technology it indexes.
+    // Permit its declared routing terms to select the exact existing binding without a domain lens.
+    if (selected.length || scoped.domain_lens?.id || provider.provider_id !== 'github-public-repositories') return selected;
+    if (!catalogSources.some(source => source.source_id === 'GITHUB_PUBLIC') || !boundTargetIds.length) return selected;
+    const text = [...scoped.primary_query_set, ...scoped.reinforcement_query_set].map(q => normalizeRoutingTerm(q?.text)).join(' ');
+    if (!(provider.routing_terms || []).some(term => routingTermMatches(text, normalizeRoutingTerm(term)))) return selected;
+    return registry.select({ ...scoped, primary_query_set: [], reinforcement_query_set: [] }, { ...binding, binding_required: true });
+  };
 
   return Object.freeze({
     ...provider,
