@@ -278,6 +278,7 @@ async function searchOneTarget(target, query, context, transport = secureGet, sh
   const seedScore = contentScore(stripHtml(seedHtml), query);
   const searchUrls = discoverSearchUrls(seedHtml, seedResponse.url, query, allowedHosts);
   let bestSearch = null;
+  const attemptErrors = [];
   for (const searchUrl of searchUrls) {
     try {
       const response = await fetchUnique(searchUrl);
@@ -286,7 +287,7 @@ async function searchOneTarget(target, query, context, transport = secureGet, sh
       const score = contentScore(stripHtml(html), query);
       if (!bestSearch || score > bestSearch.score) bestSearch = { response, html, score };
       if (score >= 1000) break;
-    } catch {}
+    } catch (error) { attemptErrors.push(error); }
   }
 
   const useSeed = seedScore > 0 && (!bestSearch || seedScore >= bestSearch.score);
@@ -304,14 +305,15 @@ async function searchOneTarget(target, query, context, transport = secureGet, sh
       const candidate = createCandidate({ target, url: response.url, canonicalUrl: link.canonical_url, title: type.includes('html') ? extractTitle(raw, link.anchor || target.kb) : (link.anchor || target.kb), bodyText, query, providerId: 'public-pass-kb-fallback' });
       if (candidate) candidates.push(candidate);
       if (candidates.length >= 3) break;
-    } catch {}
+    } catch (error) { attemptErrors.push(error); }
   }
 
   if (!candidates.length && contentScore(stripHtml(discoveryHtml), query) > 0) {
     const candidate = createCandidate({ target, url: discoveryUrl, title: extractTitle(discoveryHtml, target.kb), bodyText: stripHtml(discoveryHtml), query, providerId: 'public-pass-kb-fallback' });
     if (candidate) candidates.push(candidate);
   }
-  return { candidates, requests };
+  if (!candidates.length && attemptErrors.length) throw attemptErrors[0];
+  return { candidates, requests, failure_codes: attemptErrors.map(error => error.code || 'PASS_TARGET_SEARCH_FAILED') };
 }
 
 function selectionPlan(plan) {
@@ -372,6 +374,7 @@ function createPassTargetFallbackProvider(options = {}) {
           continue;
         }
         state.completed += 1;
+        for (const code of execution.result.failure_codes || []) failures.push(Object.freeze({query_id:execution.query_id,target_id:execution.target_id,code}));
         requests += execution.result.requests;
         state.candidates.push(...execution.result.candidates);
         allCandidates.push(...execution.result.candidates);

@@ -234,6 +234,7 @@ function safeErrorCode(error, fallback) {
 
 async function discover(query, context, searchGet) {
   let lastError = null;
+  const failureCodes = [];
   for (const route of SEARCH_ROUTES) {
     try {
       const response = await searchGet(route.buildUrl(query), {
@@ -249,22 +250,25 @@ async function discover(query, context, searchGet) {
         }
       });
       if (response.status < 200 || response.status >= 300) {
-        lastError = Object.assign(new Error(`general search route returned HTTP ${response.status}`), { code: 'GENERAL_WEB_SEARCH_HTTP_ERROR' });
+        lastError = Object.assign(new Error(`general search route returned HTTP ${response.status}`), { code: `GENERAL_WEB_SEARCH_HTTP_${response.status}` });
+        failureCodes.push(lastError.code);
         continue;
       }
       const html = response.body.toString('utf8');
       if (/anomaly-modal|challenge-form|captcha/i.test(html)) {
         lastError = Object.assign(new Error('general search challenge'), { code: 'GENERAL_WEB_SEARCH_CHALLENGE' });
+        failureCodes.push(lastError.code);
         continue;
       }
       const results = parseDuckDuckGoResults(html, route.engine);
       if (results.length) return results;
-      if (!/no results|no more results|no-results/i.test(html)) lastError = Object.assign(new Error('unrecognized search result layout'), { code: 'GENERAL_WEB_SEARCH_LAYOUT_UNRECOGNIZED' });
+      if (!/no results|no more results|no-results/i.test(html)) { lastError = Object.assign(new Error('unrecognized search result layout'), { code: 'GENERAL_WEB_SEARCH_LAYOUT_UNRECOGNIZED' }); failureCodes.push(lastError.code); }
     } catch (error) {
       lastError = error;
+      failureCodes.push(safeErrorCode(error,'GENERAL_WEB_SEARCH_FAILED'));
     }
   }
-  if (lastError) throw lastError;
+  if (lastError) { lastError.failure_codes = failureCodes; throw lastError; }
   return Object.freeze([]);
 }
 
@@ -382,7 +386,8 @@ function createGeneralWebSearchProvider(options = {}) {
               query_id: String(query.query_id),
               retrieval_status: 'RETRIEVAL_FAILED',
               candidate_record_ids: Object.freeze([]),
-              error_code: safeErrorCode(error, 'GENERAL_WEB_SEARCH_FAILED')
+              error_code: safeErrorCode(error, 'GENERAL_WEB_SEARCH_FAILED'),
+              failure_codes: Object.freeze(error?.failure_codes || [safeErrorCode(error,'GENERAL_WEB_SEARCH_FAILED')])
             })
           });
         }

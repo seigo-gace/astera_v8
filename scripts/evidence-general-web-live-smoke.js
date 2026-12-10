@@ -7,7 +7,7 @@ const { KbTargetRegistry } = require('../src/evidence-search/core/kb-target-regi
 const { createPassTargetFallbackProvider } = require('../src/evidence-search/providers/pass-target-fallback-provider');
 const createEvidenceSearchModule = require('../src/evidence-search/module');
 
-(async () => {
+async function runGeneral() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
@@ -18,6 +18,7 @@ const createEvidenceSearchModule = require('../src/evidence-search/module');
       maximum_results: 8,
       domain_lens: { id: 'G29', taxonomy_version: '1.0.0' }
     }, { signal: controller.signal });
+    console.log(JSON.stringify({status:'GENERAL_WEB_LIVE_DIAGNOSTIC',duration_ms:Date.now()-started,coverage_state:raw.coverage_state,query_results:raw.query_results},null,2));
     if (raw.coverage_state !== 'COMPLETE_FOR_QUERY_SCOPE') {
       throw new Error('FREE_GENERAL_WEB live query did not complete: ' + String(raw.coverage_state));
     }
@@ -49,6 +50,8 @@ const createEvidenceSearchModule = require('../src/evidence-search/module');
   } finally {
     clearTimeout(timer);
   }
+}
+async function runVersionedNode() {
   // Representative version-specific request; not a replay of the historical Lord request.
   const registry = KbTargetRegistry.load();
   const target = registry.targets.find(t => t.kb === 'Node.js API Documentation Search' && t.automatic_search_eligible);
@@ -70,7 +73,10 @@ const createEvidenceSearchModule = require('../src/evidence-search/module');
   if (!records.includes(expected) || !result.route_execution.specialist_authoritative.attempted || !result.route_execution.general_current.attempted || result.route_execution.distinct_provider_count < 2) throw new Error('versioned official acquisition or dual-route execution failed');
   if (result.status !== 'FINAL_VALID' && result.evidence.length !== 0) throw new Error('non-final evidence leaked');
   console.log('VERSIONED_NODE_LIVE_ACQUISITION_OK');
-})().catch((error) => {
-  console.error(error?.stack || error);
-  process.exitCode = 1;
+}
+Promise.allSettled([runGeneral(),runVersionedNode()]).then(results=>{
+  for (const [index,result] of results.entries()) if(result.status==='rejected') {
+    console.error(JSON.stringify({case:index===0?'general':'versioned-node',status:'FAILED',error:result.reason?.message,code:result.reason?.code||null}));
+    process.exitCode=1;
+  }
 });

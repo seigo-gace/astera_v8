@@ -59,3 +59,10 @@ test('direct Node routing requires a Node-specific query and rejects ambiguous v
   await assert.rejects(searchOneTarget(target,'Node.js v22.14 test runner',{},async()=>{throw Error('must not fetch');}),{code:'OFFICIAL_DOCUMENT_VERSION_AMBIGUOUS'});
   await assert.rejects(searchOneTarget(target,'Node.js v22 and v24 test runner',{},async()=>{throw Error('must not fetch');}),{code:'OFFICIAL_DOCUMENT_VERSION_AMBIGUOUS'});
 });
+
+test('general search retains distinct route HTTP failure codes',async()=>{
+  const provider=createGeneralWebSearchProvider({searchGet:async url=>({status:url.includes('html.duckduckgo')?403:429,body:Buffer.from('')})});
+  const raw=await provider.search({query_set:[{query_id:'q',text:'Node.js test runner'}]},{});
+  assert.equal(raw.query_results[0].retrieval_status,'RETRIEVAL_FAILED');
+  assert.deepEqual(raw.query_results[0].failure_codes,['GENERAL_WEB_SEARCH_HTTP_403','GENERAL_WEB_SEARCH_HTTP_429']);
+});
