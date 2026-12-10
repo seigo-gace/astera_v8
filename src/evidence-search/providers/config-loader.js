@@ -10,7 +10,7 @@ const { createStaticJsonFilterProvider } = require('./static-json-filter-provide
 const { createPostJsonProvider } = require('./post-json-provider');
 const { createBsddLiveProvider } = require('./bsdd-live-provider');
 const { secureGet } = require('./secure-http-transport');
-const { createPacedTransport } = require('./paced-transport');
+const { createPacedTransport, createQuotaBoundTransport } = require('./paced-transport');
 const { loadEvidenceSourceCatalog, validateCatalogProviderCoverage } = require('./source-catalog');
 const { PUBLIC_SPECIALIST_PROVIDER_DEFINITIONS, ROUTING_OVERRIDES } = require('./public-specialist-provider-definitions');
 const { PUBLIC_SPECIALIST_PROVIDER_DEFINITIONS_ALL_DOMAIN, ROUTING_OVERRIDES_ALL_DOMAIN } = require('./public-specialist-provider-definitions-all-domain');
@@ -96,6 +96,7 @@ function resolveDataFile(configFile, value, index) { if (typeof value !== 'strin
 function sharedProviderFields(raw, index) { return { provider_id: safeProviderId(raw.provider_id, index), source_family_id: String(raw.source_family_id || raw.provider_id), priority: Number.isInteger(raw.priority) ? raw.priority : 100, domains: Array.isArray(raw.domains) ? raw.domains : [], capabilities: Array.isArray(raw.capabilities) ? raw.capabilities : [], routing_terms: Array.isArray(raw.routing_terms) ? raw.routing_terms : (PUBLIC_ROUTING_OVERRIDES[raw.provider_id] || []), latency_p50_ms: Number.isFinite(Number(raw.latency_p50_ms)) ? Math.max(1, Math.floor(Number(raw.latency_p50_ms))) : undefined, latency_p95_ms: Number.isFinite(Number(raw.latency_p95_ms)) ? Math.max(1, Math.floor(Number(raw.latency_p95_ms))) : undefined, certified: raw.certified !== false }; }
 function runtimePolicy(raw) { return PUBLIC_PROVIDER_RUNTIME_POLICIES[raw.provider_id] || null; }
 function runtimeTransport(raw) {
+  if(raw.provider_id==='github-public-repositories')return createQuotaBoundTransport({transport:secureGet,limits:{search:{maximum:8,window_ms:60000},detail:{maximum:40,window_ms:3600000}}});
   const policy = runtimePolicy(raw);
   if (!policy?.minimum_interval_ms) return undefined;
   return createPacedTransport({ transport: secureGet, minimumIntervalMs: policy.minimum_interval_ms });

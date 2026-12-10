@@ -204,6 +204,9 @@ function normalizeEndpoint(raw, index, allowedHosts) {
     response_format: responseFormat,
     records_path: String(raw.records_path || ''),
     records_mode: String(raw.records_mode || 'ARRAY_OR_SINGLE').toUpperCase(),
+    detail_url_field: raw.detail_url_field ? String(raw.detail_url_field) : '',
+    detail_identity_field: raw.detail_identity_field ? String(raw.detail_identity_field) : '',
+    detail_path_pattern: raw.detail_path_pattern ? new RegExp(String(raw.detail_path_pattern)) : null,
     field_map: Object.freeze({ ...(raw.field_map || {}) }),
     fixed_fields: Object.freeze({ ...(raw.fixed_fields || {}) }),
     authority_id: raw.authority_id ? String(raw.authority_id) : '',
@@ -286,8 +289,40 @@ function createFreeOfficialLiveProvider(options = {}) {
                 error.code = `SOURCE_HTTP_${response.status}`;
                 throw error;
               }
+              let mappedRecords;
+              if(endpoint.detail_url_field){
+                // Search JSON is discovery only. Read the original record through the
+                // same registered, pinned HTTPS transport and validate its identity.
+                const parsed=JSON.parse(response.body.toString('utf8'));
+                const items=getPath(parsed,endpoint.records_path);
+                if(!Array.isArray(items))throw Object.assign(new Error('source search response records missing'),{code:'SOURCE_DISCOVERY_SCHEMA_INVALID'});
+                mappedRecords=[];
+                if(parsed.incomplete_results===true)queryFailures.push(Object.freeze({query_id:query.query_id,endpoint_id:endpoint.endpoint_id,code:'SOURCE_DISCOVERY_INCOMPLETE'}));
+                for(const item of items.slice(0,endpoint.maximum_records)){
+                  try{
+                    const rawUrl=String(getPath(item,endpoint.detail_url_field)||'');
+                    const detailUrl=new URL(rawUrl);
+                    if(detailUrl.protocol!=='https:'||detailUrl.username||detailUrl.password||detailUrl.port||detailUrl.search||detailUrl.hash||
+                       !allowedHosts.has(detailUrl.hostname.toLowerCase())||!endpoint.detail_path_pattern?.test(detailUrl.pathname))throw Object.assign(new Error('unregistered detail locator'),{code:'SOURCE_DETAIL_LOCATOR_INVALID'});
+                    const left=getPath(item,endpoint.detail_identity_field);
+                    if(left==null||!String(left).trim())throw Object.assign(new Error('missing discovery identity'),{code:'SOURCE_DETAIL_IDENTITY_INVALID'});
+                    if(context.signal?.aborted||context.remaining_ms?.()<=1)throw Object.assign(new Error('detail cancelled or deadline reached'),{code:'SOURCE_DEADLINE_EXCEEDED'});
+                    requests+=1;
+                    const detail=await transport(detailUrl.toString(),{allowedHosts:[...allowedHosts],maximumRedirects:0,maxBytes:endpoint.max_response_bytes,
+                      timeoutMs:Math.min(endpoint.timeout_ms,context.remaining_ms?.()||endpoint.timeout_ms),headers:endpoint.request_headers,signal:context.signal});
+                    bytes+=detail.body.length;
+                    if(detail.status<200||detail.status>=300)throw Object.assign(new Error('detail HTTP failure'),{code:'SOURCE_HTTP_'+detail.status});
+                    const original=JSON.parse(detail.body.toString('utf8'));
+                    if(detail.url!==detailUrl.toString()||String(getPath(original,endpoint.detail_identity_field))!==String(left)||
+                       String(getPath(original,endpoint.detail_url_field))!==rawUrl)throw Object.assign(new Error('detail identity mismatch'),{code:'SOURCE_DETAIL_IDENTITY_MISMATCH'});
+                    const record=mapRecord(original,endpoint,provider);
+                    if(!recordIdentity(record)||!String(record.title||'').trim()||!String(record.excerpt||'').trim())throw Object.assign(new Error('detail has no usable original body'),{code:'SOURCE_DETAIL_CONTENT_EMPTY'});
+                    mappedRecords.push({...record,retrieval_trace:{...record.retrieval_trace,search_used_for_discovery_only:true,detail_identity_verified:true,detail_url:detail.url}});
+                  }catch(error){queryFailures.push(Object.freeze({query_id:query.query_id,endpoint_id:endpoint.endpoint_id,code:error.code||'SOURCE_DETAIL_FAILED'}));}
+                }
+              }else mappedRecords=parseResponse(response,endpoint,provider);
               completedEndpoints += 1;
-              const records = parseResponse(response, endpoint, provider).map((record) => finalizeIetfRecord({
+              const records = mappedRecords.map((record) => finalizeIetfRecord({
                 ...record,
                 retrieval_trace: { ...(record.retrieval_trace || {}), query_id: query.query_id, query_role: query.role || query.class || null }
               }, endpoint, documentName));
@@ -310,7 +345,7 @@ function createFreeOfficialLiveProvider(options = {}) {
             }));
           }
         }
-        const status = completedEndpoints === 0 ? 'RETRIEVAL_FAILED' : queryCandidates.length ? 'FOUND' : 'NOT_FOUND';
+        const status = queryCandidates.length ? 'FOUND' : completedEndpoints === 0 || queryFailures.length ? 'RETRIEVAL_FAILED' : 'NOT_FOUND';
         return Object.freeze({
           candidates: Object.freeze(queryCandidates),
           failures: Object.freeze(queryFailures),
@@ -319,6 +354,7 @@ function createFreeOfficialLiveProvider(options = {}) {
             retrieval_status: status,
             candidate_record_ids: Object.freeze([...new Set(queryCandidates.map(recordIdentity).filter(Boolean))].sort()),
             error_code: status === 'RETRIEVAL_FAILED' ? (queryFailures[0]?.code || 'OFFICIAL_SOURCE_ALL_FAILED') : null,
+            failure_codes:Object.freeze(queryFailures.map(item=>item.code)),
             endpoint_count: endpoints.length,
             completed_endpoint_count: completedEndpoints
           })
@@ -328,12 +364,13 @@ function createFreeOfficialLiveProvider(options = {}) {
       const candidates = executions.flatMap((item) => item.candidates);
       const failures = executions.flatMap((item) => item.failures);
       const queryResults = executions.map((item) => item.query_result);
-      const completeQueries = queryResults.filter((item) => item.retrieval_status !== 'RETRIEVAL_FAILED').length;
+      const completeQueries = queryResults.filter((item) => item.retrieval_status !== 'RETRIEVAL_FAILED' && !item.failure_codes.length).length;
+      const hasCompletedEndpoint=queryResults.some(item=>item.completed_endpoint_count>0);
       return Object.freeze({
-        coverage_state: completeQueries === queryResults.length ? 'COMPLETE_FOR_QUERY_SCOPE' : completeQueries ? 'PARTIAL_FOR_QUERY_SCOPE' : 'UNKNOWN',
+        coverage_state: completeQueries === queryResults.length ? 'COMPLETE_FOR_QUERY_SCOPE' : hasCompletedEndpoint ? 'PARTIAL_FOR_QUERY_SCOPE' : 'UNKNOWN',
         candidates: Object.freeze(candidates),
         query_results: Object.freeze(queryResults),
-        current_watermark: Object.freeze({ provider_id: providerId, completed_at: new Date().toISOString(), coverage_state: completeQueries === queryResults.length ? 'COMPLETE' : completeQueries ? 'PARTIAL' : 'UNKNOWN' }),
+        current_watermark: Object.freeze({ provider_id: providerId, completed_at: new Date().toISOString(), coverage_state: completeQueries === queryResults.length ? 'COMPLETE' : hasCompletedEndpoint ? 'PARTIAL' : 'UNKNOWN' }),
         usage: Object.freeze({ requests, results: candidates.length, response_bytes: bytes, query_count: queries.length, query_concurrency: Math.min(queryConcurrency, Math.max(1, queries.length)) }),
         failures: Object.freeze(failures)
       });

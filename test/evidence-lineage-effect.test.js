@@ -49,3 +49,8 @@ test('the same canonical record is dependent despite different retrieval origins
  const a=candidate({id:'a',family:'one',authority:'a',publisher:'a'}),b=candidate({id:'b',family:'two',authority:'b',publisher:'b'});b.canonical_record_id=a.canonical_record_id;
  assert.equal(compareLineage(a,b),'DEPENDENT');
 });
+
+test('unverified public issue lineage is not counted as independent corroboration',()=>{
+ const a=candidate({id:'a',family:'a',authority:'a',publisher:'a'}),b=candidate({id:'b',family:'b',authority:'b',publisher:'b'});
+ b.retrieval_trace={independence_unverified:true};assert.equal(compareLineage(a,b),'UNKNOWN');assert.equal(analyzeLineage([a,b]).independent_origin_count,1);
+});

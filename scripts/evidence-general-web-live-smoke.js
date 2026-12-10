@@ -74,9 +74,29 @@ async function runVersionedNode() {
   if (result.status !== 'FINAL_VALID' && result.evidence.length !== 0) throw new Error('non-final evidence leaked');
   console.log('VERSIONED_NODE_LIVE_ACQUISITION_OK');
 }
-Promise.allSettled([runGeneral(),runVersionedNode()]).then(results=>{
+async function runGithub(){
+  const path=require('node:path');
+  const {loadEvidenceProviders,readConfig}=require('../src/evidence-search/providers/config-loader');
+  const {loadEvidenceSourceCatalog}=require('../src/evidence-search/providers/source-catalog');
+  const {attachKbTargetsToProviders}=require('../src/evidence-search/providers/kb-target-aware-provider');
+  const {compileQueryPlan}=require('../src/evidence-search/core/query-plan-compiler');
+  const {absolute,parsed}=readConfig(path.join(__dirname,'..','config','evidence-providers.public.json'));
+  const registry=KbTargetRegistry.load();
+  const providers=attachKbTargetsToProviders(loadEvidenceProviders({configFile:absolute}),registry,{providerDefinitions:parsed.providers,sourceCatalog:loadEvidenceSourceCatalog(absolute,parsed.source_catalog),requireBinding:true,limit:32});
+  const provider=providers.find(p=>p.provider_id==='github-public-repositories');
+  const plan=compileQueryPlan({question:'repo:nodejs/node "test runner"',domain_lens:{id:'G29'}});
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000),deadline=Date.now()+15000;
+  try{
+    const raw=await provider.search({domain_lens:plan.domain_lens,query_set:plan.primary_query_set},{signal:controller.signal,deadline_at:deadline,remaining_ms:()=>Math.max(1,deadline-Date.now())});
+    const verified=raw.candidates.filter(r=>r.retrieval_trace?.detail_identity_verified===true);
+    console.log(JSON.stringify({status:'GITHUB_PUBLIC_ORIGINAL_DIAGNOSTIC',provider_id:provider.provider_id,coverage:raw.coverage_state,verified_count:verified.length,query_results:raw.query_results,records:verified.map(r=>({url:r.canonical_url,role:r.source_role,original_body_chars:r.excerpt.length}))},null,2));
+    if(!verified.length||verified.some(r=>r.source_role!=='SECONDARY'||!r.excerpt||r.retrieval_trace.independence_unverified!==true))throw new Error('GitHub original issue acquisition failed');
+    console.log('GITHUB_PUBLIC_ORIGINAL_ACQUISITION_OK');
+  }finally{clearTimeout(timer);}
+}
+Promise.allSettled([runGeneral(),runVersionedNode(),runGithub()]).then(results=>{
   for (const [index,result] of results.entries()) if(result.status==='rejected') {
-    console.error(JSON.stringify({case:index===0?'general':'versioned-node',status:'FAILED',error:result.reason?.message,code:result.reason?.code||null}));
+    console.error(JSON.stringify({case:['general','versioned-node','github-public-original'][index],status:'FAILED',error:result.reason?.message,code:result.reason?.code||null}));
     process.exitCode=1;
   }
 });

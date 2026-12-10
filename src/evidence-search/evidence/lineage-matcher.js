@@ -14,6 +14,7 @@ function compareLineage(a, b) {
   if (a.source_family_id && b.source_family_id && a.source_family_id === b.source_family_id) return 'PARTIALLY_SHARED';
   if (af.upstream_source_ids?.some((id) => bf.upstream_source_ids?.includes(id))) return 'PARTIALLY_SHARED';
   if (sameNonEmpty(af.dataset_id, bf.dataset_id) || sameNonEmpty(af.method_id, bf.method_id)) return 'PARTIALLY_SHARED';
+  if (a.retrieval_trace?.independence_unverified === true || b.retrieval_trace?.independence_unverified === true) return 'UNKNOWN';
   if (af.authority_id && bf.authority_id && af.publisher_id && bf.publisher_id) {
     if (af.authority_id !== bf.authority_id && af.publisher_id !== bf.publisher_id) return 'INDEPENDENT';
     return 'PARTIALLY_SHARED';

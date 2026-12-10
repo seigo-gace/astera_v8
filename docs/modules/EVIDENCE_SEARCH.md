@@ -240,6 +240,8 @@ force-confirm
 
 The existing Node.js KB target can resolve unambiguous test-runner documentation requests directly through the same secure official-source transport, retaining explicit requested major/exact versions and checking the returned document identity/version. General Web source roles are independent of retrieval route: only known publisher-owned technical documentation paths are classified OFFICIAL after actual page retrieval; other results stay SECONDARY. This does not confirm relevance, freshness, corroboration or adoption. Search layout/challenge and page failures remain retrieval failures; bounded execution and both mandatory routes remain intact. The latency budget adjustment is a candidate engineering setting pending live measurement, not an accepted performance claim.
 
+Existing GitHub public API discovery is bound to the already registered GITHUB_PUBLIC source as a supplemental runtime target (the 663-row base is unchanged). Public issue search discovers original issue URLs, then verifies the full record through the registered HTTPS API. Issue reports remain SECONDARY and their independent lineage is not presumed. A local quota guard limits public API admission; server rate-limit responses remain authoritative. This is a technical-source supplement, not a substitute for general-web coverage or final evidence validity.
+
 ### Evidence measurement
 
 - `src/evidence-search/evidence/normalizer.js`

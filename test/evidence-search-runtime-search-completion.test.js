@@ -51,6 +51,10 @@ test('all 663 base KB targets have executable runtime bindings', () => {
   assert.equal(runtime.remainingUnboundPassTargetIds.length, 0);
   assert.ok(runtime.fallbackTargetIds.length > 0);
   assert.ok(runtime.providers.some((provider) => provider.provider_id === 'free-general-web-search'));
+  const github=runtime.providers.find(provider=>provider.provider_id==='github-public-repositories');
+  const target=targetRegistry.targets.find(t=>t.kb==='GitHub Public Repositories');
+  assert.ok(github?.kb_target_binding.target_ids.includes(target.target_id));
+  assert.equal(github.source_class,'FREE_OFFICIAL_LIVE');
 });
 
 test('explicit base KB runtime binding makes non-automatic targets executable without changing canonical eligibility', () => {
