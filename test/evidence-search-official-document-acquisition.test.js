@@ -89,3 +89,21 @@ test('technical reinforcement uses distinct discovery intents without dropping t
   assert.ok(queries[0].includes('official API reference'));
   assert.ok(queries[1].includes('independent implementation'));
 });
+
+test('registered official route is selected with no domain and unrelated queries do not trigger it',async()=>{
+  const {KbTargetRegistry}=require('../src/evidence-search/core/kb-target-registry');
+  const {ProviderRegistry}=require('../src/evidence-search/providers/provider-registry');
+  const {createPassTargetFallbackProvider}=require('../src/evidence-search/providers/pass-target-fallback-provider');
+  const registry=KbTargetRegistry.load();
+  const node=registry.targets.find(t=>t.kb==='Node.js API Documentation Search');
+  const official=createPassTargetFallbackProvider({registry,target_ids:registry.targets.map(t=>t.target_id),limit:4,transport:async url=>document(url)});
+  const general=createGeneralWebSearchProvider();
+  const providers=new ProviderRegistry([official,general]);
+  const plan=compileQueryPlan({question:'Node.js v22.14.0 test runner'});
+  assert.deepEqual(official.target_matcher(plan).map(t=>t.target_id),[node.target_id]);
+  assert.equal(providers.select(plan).length,2);
+  assert.equal(providers.select(compileQueryPlan({question:'Python test runner'})).length,1);
+  const raw=await official.search({query_set:plan.primary_query_set},{});
+  assert.equal(raw.candidates.length,1);
+  assert.equal(raw.query_results[0].endpoint_count,1);
+});

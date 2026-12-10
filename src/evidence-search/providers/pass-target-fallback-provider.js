@@ -316,8 +316,8 @@ async function searchOneTarget(target, query, context, transport = secureGet, sh
   return { candidates, requests, failure_codes: attemptErrors.map(error => error.code || 'PASS_TARGET_SEARCH_FAILED') };
 }
 
-function selectionPlan(plan) {
-  const querySet = Array.isArray(plan?.query_set) ? plan.query_set : [];
+function selectionPlan(plan, phase='INITIAL') {
+  const querySet = Array.isArray(plan?.query_set) ? plan.query_set : (phase==='REINFORCEMENT' ? plan?.reinforcement_query_set : plan?.primary_query_set) || [];
   return { domain_lens: plan?.domain_lens || null, primary_query_set: querySet, reinforcement_query_set: [] };
 }
 
@@ -332,7 +332,16 @@ function createPassTargetFallbackProvider(options = {}) {
   const transport = options.transport || secureGet;
   const limit = Math.max(1, Math.min(8, Number(options.limit || 4)));
   const searchConcurrency = Math.max(1, Math.min(8, Number(options.search_concurrency || process.env.ASTERA_FALLBACK_SEARCH_CONCURRENCY || 4)));
-  const selectTargets = (plan) => registry.select(selectionPlan(plan), { limit, target_ids: [...ownedTargetIds], binding_required: true });
+  const directTargets = (query) => ownedTargets.filter(target=>nodeDocumentationRoute(target,query?.text));
+  const selectTargets = (plan,phase='INITIAL') => {
+    const selectedPlan=selectionPlan(plan,phase);
+    const direct=[...new Set(selectedPlan.primary_query_set.flatMap(directTargets))];
+    // Without a domain, only a positive, publisher-specific route is sufficient
+    // for this fallback; a generic token match cannot establish a specialist route.
+    if (!selectedPlan.domain_lens?.id) return Object.freeze(direct.slice(0,limit));
+    const ranked=registry.select(selectedPlan,{limit,target_ids:[...ownedTargetIds],binding_required:true});
+    return Object.freeze([...new Set([...direct,...ranked])].slice(0,limit));
+  };
 
   return Object.freeze({
     provider_id: providerId,
@@ -340,19 +349,22 @@ function createPassTargetFallbackProvider(options = {}) {
     source_family_id: 'public-specialist-kb-target-fallback',
     priority: 95,
     domains: Object.freeze(domains),
-    capabilities: Object.freeze(['NO_REINFORCEMENT']),
+    capabilities: Object.freeze(['NO_REINFORCEMENT','TARGET_MATCHED_ROUTING']),
     routing_terms: Object.freeze([]),
     latency_p50_ms: 1200,
     latency_p95_ms: 6000,
     maximum_cost_minor: 0,
     certified: true,
     kb_target_binding: Object.freeze({ mode: 'UNBOUND_PASS_TARGET_OFFICIAL_SITE_SEARCH', required: true, automatic_target_count: ownedTargets.length, target_ids: Object.freeze([...ownedTargetIds]), catalog_source_ids: Object.freeze([]) }),
-    target_matcher: (plan) => selectTargets(plan),
+    target_matcher: (plan,phase) => selectTargets(plan,phase),
     async search(plan, context = {}) {
       const queries = Array.isArray(plan.query_set) ? plan.query_set : [];
       const targets = selectTargets(plan);
       const seedCache = new Map();
-      const jobs = queries.flatMap((query) => targets.map((target) => ({ query, target })));
+      const jobs = queries.flatMap((query) => {
+        const direct=directTargets(query).filter(target=>targets.includes(target));
+        return (direct.length ? direct : (plan.domain_lens?.id ? targets : [])).map(target=>({query,target}));
+      });
       const executions = await boundedMap(jobs, searchConcurrency, async ({ query, target }) => {
         try {
           const result = await searchOneTarget(target, String(query.text || ''), context, transport, seedCache);
@@ -386,11 +398,11 @@ function createPassTargetFallbackProvider(options = {}) {
         const firstFailure = failures.find((item) => item.query_id === queryId);
         return Object.freeze({
           query_id: queryId,
-          retrieval_status: state.candidates.length ? 'FOUND' : (state.failures ? 'RETRIEVAL_FAILED' : 'NOT_FOUND'),
+          retrieval_status: state.candidates.length ? 'FOUND' : (state.failures || !jobs.some(job=>String(job.query.query_id)===queryId) ? 'RETRIEVAL_FAILED' : 'NOT_FOUND'),
           candidate_record_ids: Object.freeze(state.candidates.map((item) => item.canonical_record_id)),
-          error_code: state.candidates.length ? null : (firstFailure?.code || null),
+          error_code: state.candidates.length ? null : (firstFailure?.code || (!jobs.some(job=>String(job.query.query_id)===queryId)?'PASS_TARGET_NO_MATCH':null)),
           failure_codes: Object.freeze(failures.filter((item) => item.query_id === queryId).map((item) => item.code)),
-          endpoint_count: targets.length,
+          endpoint_count: jobs.filter(job=>String(job.query.query_id)===queryId).length,
           completed_endpoint_count: state.completed
         });
       });

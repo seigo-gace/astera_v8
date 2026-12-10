@@ -153,9 +153,11 @@ class ProviderRegistry {
         || provider.capabilities.includes('INITIAL_ONLY')
       )) return false;
 
+      let matchedTargets=false;
       if (provider.target_matcher) {
         const targets = provider.target_matcher(plan, phase);
         if (!Array.isArray(targets) || targets.length === 0) return false;
+        matchedTargets=true;
       }
 
       if (provider.source_class === 'FREE_GENERAL_WEB') return true;
@@ -170,6 +172,7 @@ class ProviderRegistry {
       }
 
       if (allow.size) return true;
+      if (matchedTargets && provider.capabilities.includes('TARGET_MATCHED_ROUTING')) return true;
       if (!provider.routing_terms.length) return false;
       if (!queryText) return false;
       return provider.routing_terms.some((term) => routingTermMatches(queryText, term));

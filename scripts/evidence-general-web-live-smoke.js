@@ -56,7 +56,7 @@ async function runVersionedNode() {
   const registry = KbTargetRegistry.load();
   const target = registry.targets.find(t => t.kb === 'Node.js API Documentation Search' && t.automatic_search_eligible);
   if (!target) throw new Error('registered official Node target missing');
-  const official = createPassTargetFallbackProvider({ registry, target_ids:[target.target_id], limit:1 });
+  const official = createPassTargetFallbackProvider({ registry, target_ids:registry.targets.filter(t=>t.automatic_search_eligible).map(t=>t.target_id), limit:4 });
   const general = createGeneralWebSearchProvider({ resultLimit:4 });
   const requestId = 'live-node-versioned-' + Date.now();
   const {result} = await createEvidenceSearchModule({providers:[official,general]}).execute({
