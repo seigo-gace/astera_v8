@@ -66,3 +66,16 @@ test('general search retains distinct route HTTP failure codes',async()=>{
   assert.equal(raw.query_results[0].retrieval_status,'RETRIEVAL_FAILED');
   assert.deepEqual(raw.query_results[0].failure_codes,['GENERAL_WEB_SEARCH_HTTP_403','GENERAL_WEB_SEARCH_HTTP_429']);
 });
+
+test('alternate verified edition remains diagnostic, not a contradiction of the requested edition',async()=>{
+  const old='https://nodejs.org/download/release/v22.12.0/docs/api/test.html';
+  const exact='https://nodejs.org/download/release/v22.14.0/docs/api/test.html';
+  const html=[old,exact].map(url=>'<a class="result__a" href="'+url+'">Reference</a>').join('');
+  const provider=createGeneralWebSearchProvider({searchGet:async()=>({status:200,body:Buffer.from(html)}),pageGet:async url=>document(url,url===old?'22.12.0':'22.14.0')});
+  const plan=compileQueryPlan({question:'Node.js v22.14.0 test runner',conditions:[{class:'CORE',field:'version',operator:'EQ',expected_value:'22.14.0'}]});
+  const raw=await provider.search({query_set:plan.primary_query_set,conditions:plan.conditions},{});
+  assert.deepEqual(raw.candidates.map(x=>x.canonical_record_id),[exact]);
+  assert.deepEqual(normalizeProviderResult(raw,provider).query_results[0].out_of_scope_records,[{canonical_record_id:old,observed_version:'22.12.0',requested_version:'22.14.0',reason:'DIFFERENT_VERIFIED_EDITION'}]);
+  const unrestricted=await provider.search({query_set:plan.primary_query_set,conditions:[]},{});
+  assert.equal(unrestricted.candidates.length,2);
+});

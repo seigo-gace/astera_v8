@@ -81,6 +81,7 @@ function normalizeQueryResults(result, provider) {
       candidate_record_ids: Object.freeze([...(item.candidate_record_ids || [])].map(String).filter(Boolean).sort()),
       error_code: item.error_code == null ? null : String(item.error_code),
       ...(Array.isArray(item.failure_codes) ? { failure_codes: Object.freeze(item.failure_codes.map(String).filter(code => /^[A-Z0-9_]{1,100}$/.test(code)).slice(0, 128)) } : {}),
+      ...(Array.isArray(item.out_of_scope_records) ? {out_of_scope_records:Object.freeze(item.out_of_scope_records.slice(0,128).filter(x=>x && x.reason==='DIFFERENT_VERIFIED_EDITION').map(x=>Object.freeze({canonical_record_id:String(x.canonical_record_id||''),observed_version:String(x.observed_version||''),requested_version:String(x.requested_version||''),reason:'DIFFERENT_VERIFIED_EDITION'})))} : {}),
       endpoint_count: Number.isInteger(item.endpoint_count) ? item.endpoint_count : null,
       completed_endpoint_count: Number.isInteger(item.completed_endpoint_count) ? item.completed_endpoint_count : null
     });

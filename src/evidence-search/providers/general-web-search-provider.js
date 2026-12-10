@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const https = require('node:https');
 const { secureGet, resolvePublicAddress, createPinnedLookup } = require('./secure-http-transport');
 const { boundedMap } = require('../utils/bounded-map');
-const { classifyOfficialDocument, nodeDocumentationVersion } = require('./official-document-source');
+const { classifyOfficialDocument, nodeDocumentationVersion, nodeDocumentationRoute } = require('./official-document-source');
 
 const SEARCH_ROUTES = Object.freeze([
   Object.freeze({
@@ -365,18 +365,28 @@ function createGeneralWebSearchProvider(options = {}) {
               })
             });
           }));
-          const records = fetched.filter((entry) => entry.status === 'fulfilled' && entry.value).map((entry) => entry.value);
+          const retrieved = fetched.filter((entry) => entry.status === 'fulfilled' && entry.value).map((entry) => entry.value);
+          // Only verified alternate editions of the same publisher's documentation are
+          // outside an explicitly requested edition. Preserve them in diagnostics.
+          // Never suppress contradictions about facts within the requested edition.
+          const nodeRoute = nodeDocumentationRoute({kb:'Node.js API Documentation Search',host:'nodejs.org'},text);
+          const versionCondition = (plan.conditions || []).find(x=>x.field==='version' && x.operator==='EQ' && x.required===true);
+          const requested = String(versionCondition?.normalized_value || versionCondition?.expected_value || '');
+          const scoped = /^\d+\.\d+\.\d+$/.test(requested) && nodeRoute?.version===requested;
+          const excluded = scoped ? retrieved.filter(record=>record.authority_id==='nodejs.org' && record.source_role==='OFFICIAL' && record.version && record.version!==requested) : [];
+          const records = retrieved.filter(record=>!excluded.includes(record));
           const failureCodes = fetched.filter((entry) => entry.status === 'rejected').map((entry) => safeErrorCode(entry.reason, 'GENERAL_WEB_PAGE_FETCH_FAILED'));
           return Object.freeze({
             candidates: Object.freeze(records),
             query_result: Object.freeze({
               query_id: String(query.query_id),
-              retrieval_status: records.length ? 'FOUND' : 'RETRIEVAL_FAILED',
+              retrieval_status: records.length ? 'FOUND' : excluded.length && excluded.length===retrieved.length && !failureCodes.length ? 'NOT_FOUND' : 'RETRIEVAL_FAILED',
               candidate_record_ids: Object.freeze(records.map((record) => record.canonical_record_id)),
-              error_code: records.length ? null : (failureCodes[0] || 'GENERAL_WEB_PAGE_FETCH_FAILED'),
+              error_code: records.length || (excluded.length && !failureCodes.length) ? null : (failureCodes[0] || 'GENERAL_WEB_PAGE_FETCH_FAILED'),
+              ...(excluded.length ? {out_of_scope_records:Object.freeze(excluded.map(record=>Object.freeze({canonical_record_id:record.canonical_record_id,observed_version:record.version,requested_version:requested,reason:'DIFFERENT_VERIFIED_EDITION'})))} : {}),
               failure_codes: Object.freeze(failureCodes),
               endpoint_count: selected.length,
-              completed_endpoint_count: records.length
+              completed_endpoint_count: retrieved.length
             })
           });
         } catch (error) {
