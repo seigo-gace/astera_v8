@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const https = require('node:https');
 const { secureGet, resolvePublicAddress, createPinnedLookup } = require('./secure-http-transport');
 const { boundedMap } = require('../utils/bounded-map');
+const {rankDiscoveryResults,topicMatch}=require('../evidence/deduplicator');
 const { classifyOfficialDocument, nodeDocumentationVersion, nodeDocumentationRoute } = require('./official-document-source');
 
 const SEARCH_ROUTES = Object.freeze([
@@ -217,7 +218,17 @@ async function publicPageGet(rawUrl, options = {}) {
   throw new Error('unreachable general web redirect state');
 }
 
-function extractPageRecord(response) {
+// Preserve paragraph boundaries in collection evidence. Headings are metadata,
+ // not standalone publisher assertions. Do not concatenate them with prose.
+function stripCollectionHtml(value) {
+  const body=String(value||'').replace(/[\r\n\t]+/g,' ').replace(/<(head|nav|h[1-6]|script|style|noscript|template|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,'\n')
+    .replace(/<!--[\s\S]*?-->/g,' ')
+    .replace(/<\/?(?:p|div|section|article|main|li|br|hr|blockquote|td|tr|dt|dd)\b[^>]*>/gi,'\n')
+    .replace(/<[^>]+>/g,' ');
+  return decodeHtml(body).split(/\r?\n/).map(line=>line.replace(/\s+/g,' ').trim()).filter(Boolean).join('\n');
+}
+
+function extractPageRecord(response, collectionOnly=false) {
   if (!response || response.status < 200 || response.status >= 300) return null;
   const contentType = String(response.headers?.['content-type'] || '').toLowerCase();
   if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml') && !contentType.includes('text/plain')) return null;
@@ -225,9 +236,10 @@ function extractPageRecord(response) {
   const titleMatch = raw.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
   const title = stripHtml(titleMatch?.[1] || '').slice(0, 600);
   const main = raw.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] || raw;
-  const text = stripHtml(main).slice(0, 12_000);
+  const fullText=collectionOnly?(contentType.includes('text/plain')?String(main).trim():stripCollectionHtml(main)):stripHtml(main);
+  const text=fullText.slice(0,12_000);
   if (text.length < 80) return null;
-  return Object.freeze({ title: title || response.url, text, content_type: contentType });
+  return Object.freeze({ title: title || response.url, text, content_type: contentType, excerpt_truncated:fullText.length>text.length });
 }
 
 function safeErrorCode(error, fallback) {
@@ -316,7 +328,7 @@ function createMwmblDiscovery({transport=secureGet,now=Date.now,wait=ms=>new Pro
         if(typeof row?.url!=='string'||typeof row?.title!=='string')continue;
         const url=normalizeResultUrl(row.url);if(!url||seen.has(url))continue;
         const title=String(row.title).trim().slice(0,600);if(!title)continue;
-        seen.add(url);results.push(Object.freeze({engine:'MWMBL_PUBLIC_API_V2',url,title,rank:results.length+1}));
+        seen.add(url);results.push(Object.freeze({engine:'MWMBL_PUBLIC_API_V2',url,title,discovery_text:discoveryText(row),rank:results.length+1}));
         if(results.length>=12)break;
       }
       if(data.results.length&&!results.length)throw error('MWMBL_RESULTS_UNUSABLE');
@@ -342,7 +354,7 @@ function createPuriliDiscovery(transport=secureGet){
       if(typeof row?.url!=='string'||typeof row?.title!=='string')continue;
       const url=normalizeResultUrl(row.url);if(!url||seen.has(url))continue;
       const title=row.title.trim().slice(0,600);if(!title)continue;
-      seen.add(url);results.push(Object.freeze({engine:'PURILI_PUBLIC_API',url,title,rank:results.length+1}));
+      seen.add(url);results.push(Object.freeze({engine:'PURILI_PUBLIC_API',url,title,discovery_text:discoveryText(row),rank:results.length+1}));
       if(results.length>=12)break;
     }
     if(data.results.length&&!results.length)throw fail('PURILI_RESULTS_UNUSABLE');
@@ -350,6 +362,10 @@ function createPuriliDiscovery(transport=secureGet){
   };
 }
 const defaultPuriliDiscovery=createPuriliDiscovery();
+function discoveryText(row){
+  // Provider metadata is untrusted, bounded and used only to select URLs.
+  return [row.content,row.snippet,row.description].filter(v=>typeof v==='string').map(v=>v.slice(0,1200)).join(' ').slice(0,1200);
+}
 function mergeDiscoveryResults(groups){
   const seen=new Set(),merged=[];
   const n=Math.max(0,...groups.map(g=>g.length));
@@ -414,6 +430,7 @@ function createGeneralWebSearchProvider(options = {}) {
           }
           // Fetch at most two bounded waves. Select new URLs after inaccessible pages,
           // never retry a publisher that refused access. Preserve all observed errors.
+          discovered=rankDiscoveryResults(discovered,text);
           const selected = discovered.slice(0, resultLimit);
           const fetchOne=async (item) => {
             if(context.signal?.aborted)throw Object.assign(new Error('search cancelled'),{code:'SEARCH_CANCELLED'});
@@ -428,7 +445,8 @@ function createGeneralWebSearchProvider(options = {}) {
               pageCache.set(item.url, pending);
             }
             const response = await pending;
-            const record = extractPageRecord(response);
+            const collectionOnly=plan.result_mode==='COLLECT_ONLY';
+            const record = extractPageRecord(response,collectionOnly);
             if (!record) {
               const status = Number(response?.status || 0);
               throw Object.assign(new Error('destination page is not usable'), { code: status >= 400 ? `GENERAL_WEB_PAGE_HTTP_${status}` : 'GENERAL_WEB_PAGE_CONTENT_INVALID' });
@@ -454,6 +472,7 @@ function createGeneralWebSearchProvider(options = {}) {
                 discovered_via: item.engine,
                 search_rank: item.rank,
                 fetched_actual_page: true,
+                ...(collectionOnly?{original_block_boundaries:true,excerpt_truncated:record.excerpt_truncated}:{}),
                 authority_classification: official ? 'VERIFIED_DOCUMENT_LOCATION' : 'UNCLASSIFIED',
                 search_result_used_as_evidence: false
               }),
@@ -468,9 +487,11 @@ function createGeneralWebSearchProvider(options = {}) {
           };
           const fetched=await Promise.allSettled(selected.map(fetchOne));
           const successCount=fetched.filter(x=>x.status==='fulfilled'&&x.value).length;
-          if(successCount<resultLimit&&!context.signal?.aborted){
+          const relevantCount=fetched.filter(x=>x.status==='fulfilled'&&x.value&&topicMatch(x.value.excerpt,text).relevant).length;
+          const missing=Math.max(resultLimit-successCount,resultLimit-relevantCount);
+          if(missing>0&&!context.signal?.aborted){
             const deniedHosts=new Set(selected.filter((item,i)=>fetched[i].status==='rejected'&&/HTTP_(403|429|451)/.test(String(fetched[i].reason?.code||''))).map(item=>new URL(item.url).hostname));
-            const extra=discovered.slice(resultLimit).filter(item=>!deniedHosts.has(new URL(item.url).hostname)).slice(0,resultLimit-successCount);
+            const extra=discovered.slice(resultLimit).filter(item=>!deniedHosts.has(new URL(item.url).hostname)).slice(0,missing);
             if(extra.length){selected.push(...extra);fetched.push(...await Promise.allSettled(extra.map(fetchOne)));}
           }
           const retrieved = fetched.filter((entry) => entry.status === 'fulfilled' && entry.value).map((entry) => entry.value);

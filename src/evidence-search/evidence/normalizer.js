@@ -12,7 +12,10 @@ function sha256(value) {
 function normalizeCandidate(raw, provider, index) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const title = String(raw.title || '').normalize('NFKC').trim();
-  const excerpt = String(raw.excerpt || raw.text || raw.content || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+  const rawExcerpt=String(raw.excerpt || raw.text || raw.content || '').normalize('NFKC');
+  const excerpt=provider.provider_id==='free-general-web-search'&&raw.retrieval_trace?.original_block_boundaries===true
+    ?rawExcerpt.split(/\r?\n/).map(line=>line.replace(/\s+/g,' ').trim()).filter(Boolean).join('\n')
+    :rawExcerpt.replace(/\s+/g,' ').trim();
   const canonicalUrl = String(raw.canonical_url || raw.url || raw.locator?.url || '').trim();
   const canonicalRecordId = String(raw.canonical_record_id || raw.record_id || raw.id || canonicalUrl || sha256({ title, excerpt })).trim();
   const contentHash = String(raw.content_hash || (excerpt ? sha256(excerpt) : '')).trim();

@@ -141,3 +141,42 @@ test('independent public discovery APIs combine distinct original URLs and fill 
  const result=await provider.search({query_set:[{query_id:'q1',text:'technical subject'}]});
  assert.equal(result.candidates.length,2);assert.equal(calls.length,3);assert.equal(result.coverage_state,'PARTIAL_FOR_QUERY_SCOPE');assert.ok(result.query_results[0].failure_codes.includes('GENERAL_WEB_PAGE_HTTP_403'));assert.equal(result.query_results[0].retrieval_status,'FOUND');
 });
+
+test('weak first-wave pages trigger bounded additional retrieval, using metadata only to rank URLs',async()=>{
+ const urls=['https://other.example/a','https://other.example/b','https://specific.example/a','https://second.example/b'];
+ const payload=results=>({status:200,headers:{},body:Buffer.from(JSON.stringify({results}))});
+ const called=[];
+ const provider=createGeneralWebSearchProvider({resultLimit:2,searchGet:async()=>{throw Error('unexpected DDG');},
+  mwmblGet:async()=>payload(urls.map((url,i)=>({url,title:i===2?'JavaScript single-threaded language':'Other subject'}))),
+  pageGet:async url=>{called.push(url);return {url,status:200,headers:{'content-type':'text/html'},body:Buffer.from('<title>Original source</title><main>'+ (url===urls[2]||url===urls[3]?'JavaScript is a single-threaded language. A detailed discussion of execution and the event loop follows.':'This public document explains another subject with enough text to be retrieved as an original page but no matching topic.')+'</main>')};}});
+ const result=await provider.search({query_set:[{query_id:'q1',text:'JavaScript is a single-threaded language'}]});
+ assert.equal(called[0],urls[2]);assert.ok(called.includes(urls[3]));assert.ok(called.length<=4);
+ assert.ok(result.candidates.some(x=>x.canonical_url===urls[2]));assert.ok(result.candidates.some(x=>x.canonical_url===urls[3]));
+});
+
+
+test('discovery descriptions prioritize actual page fetch without becoming evidence',async()=>{
+ const claim='JavaScript is a single-threaded language';
+ const urls=['https://unrelated.example/a','https://relevant.example/b','https://other.example/c'];
+ const rows=[{url:urls[0],title:'Threaded Rust application'},{url:urls[1],title:'Runtime introduction',content:claim+' DISCOVERY_METADATA_ONLY'},{url:urls[2],title:'Programming language index'}];
+ const fetched=[];
+ const provider=createGeneralWebSearchProvider({resultLimit:1,searchGet:async()=>{throw Error('unexpected DDG');},
+  mwmblGet:async()=>({status:200,headers:{},body:Buffer.from(JSON.stringify({results:rows}))}),
+  pageGet:async url=>{fetched.push(url);return {url,status:200,headers:{'content-type':'text/html'},body:Buffer.from('<title>Original</title><main>JavaScript is a single-threaded language. This independent publisher explains the execution model with a detailed example.</main>')};}});
+ const result=await provider.search({query_set:[{query_id:'q1',text:claim}]});
+ assert.equal(fetched[0],urls[1]);
+ assert.equal(result.candidates[0].canonical_url,urls[1]);
+ assert.doesNotMatch(result.candidates[0].excerpt,/DISCOVERY_METADATA_ONLY/);
+ assert.equal(result.candidates[0].retrieval_trace.search_result_used_as_evidence,false);
+});
+
+test('collection original preserves paragraph boundaries but not heading-only assertions',async()=>{
+ const url='https://example.org/http';
+ const provider=createGeneralWebSearchProvider({searchGet:async()=>({status:200,headers:{},body:Buffer.from('<a class="result__a" href="'+url+'">HTTP documentation</a>')}),
+  pageGet:async()=>({url,status:200,headers:{'content-type':'text/html'},body:Buffer.from('<html><head><title>HTTP is a stateless protocol.</title></head><main><h2>HTTP is a stateless protocol.</h2><p>Publisher introduction discusses the transport.</p><p>HTTP is also known as a\n<strong>stateless protocol</strong> because requests can be processed independently.</p></main></html>')})});
+ const raw=await provider.search({result_mode:'COLLECT_ONLY',query_set:[{query_id:'q1',text:'HTTP is a stateless protocol'}]});
+ const normalized=normalizeProviderResult(raw,provider).candidates[0];
+ assert.equal(normalized.retrieval_trace.original_block_boundaries,true);
+ assert.match(normalized.excerpt,/transport\.\nHTTP is also known as a stateless protocol/);
+ assert.doesNotMatch(normalized.excerpt,/HTTP is a stateless protocol\./);
+});

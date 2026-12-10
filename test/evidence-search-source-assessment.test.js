@@ -70,3 +70,55 @@ test('missing numeric values, booleans and empty text do not satisfy evidence co
  const c=compileQueryPlan({question:'measure value',conditions:[{class:'CORE',field:'fields.value',operator:'GTE',expected_value:0}]}).conditions;
  assert.deepEqual(measureConditions([candidate('zero','a.example','zero',{fields:{value:0}})],c)[0].supporting_candidate_ids,['zero']);
 });
+
+test('unrelated KB is reference only, relevant KB is adopted singly',()=>{
+ const p=compileQueryPlan({question:'JavaScript is a single-threaded language',result_mode:'COLLECT_ONLY'});
+ const bad=candidate('bad','go.dev','The Go programming language project.',{registered_kb_source:{target_id:'go'},source_class:'FREE_OFFICIAL_LIVE'});
+ const good=candidate('good','tc39.es','JavaScript is a single-threaded language. Details follow.',{registered_kb_source:{target_id:'js'},source_class:'FREE_OFFICIAL_LIVE'});
+ const r=assess([bad,good],p);assert.deepEqual(r.accepted_candidate_ids,['good']);assert.equal(r.candidate_decisions[0].reasons[0],'REGISTERED_KB_RELEVANCE_UNCONFIRMED');
+});
+test('collection cap preserves two independent general originals, relevant KB and counter material',()=>{
+ const {selectCollectionCandidates}=require('../src/evidence-search/evidence/deduplicator');
+ const p=compileQueryPlan({question:statement,result_mode:'COLLECT_ONLY',maximum_results:4});
+ const official=Array.from({length:10},(_,i)=>candidate('kb'+i,'kb'+i+'.example','Unrelated public official document.',{registered_kb_source:{target_id:'k'+i},source_class:'FREE_OFFICIAL_LIVE',source_role:'OFFICIAL'}));
+ const a=candidate('a','alpha.example',statement+'. First report explains nested asynchronous cases using the command-line interface.');
+ const b=candidate('b','beta.example','A different investigation reproduces the behavior. '+statement+'. They discuss isolation and setup.');
+ const relevant=candidate('k','nodejs.org',statement+'. Official record.',{registered_kb_source:{target_id:'node'},source_class:'FREE_OFFICIAL_LIVE',source_role:'OFFICIAL'});
+ const counter=candidate('counter','gamma.example','Counterexample of nested test behavior.');
+ const selected=selectCollectionCandidates([...official,a,b,relevant,counter],p,[{role:'COUNTER',provider_records:[{candidate_record_ids:[counter.canonical_record_id]}]}]);
+ assert.deepEqual(new Set(selected.candidates.map(x=>x.candidate_id)),new Set(['a','b','k','counter']));
+ assert.equal(selected.diagnostics.by_route.GENERAL_WEB.retained,3);assert.equal(selected.diagnostics.omitted,10);
+});
+test('topic matching respects term boundaries and hyphen variants',()=>{
+ const {topicMatch}=require('../src/evidence-search/evidence/deduplicator');
+ assert.equal(topicMatch('JavaScript runs on an engine','Java').relevant,false);
+ assert.equal(topicMatch('JavaScript is a single threaded language','JavaScript is a single-threaded language').relevant,true);
+});
+
+test('complete explicit classification with explanation corroborates across independent actual pages',()=>{
+ const claim='HTTP is a stateless protocol';
+ const p=compileQueryPlan({question:claim,result_mode:'COLLECT_ONLY',conditions:[{class:'CORE',field:'text',operator:'CONTAINS',expected_value:claim}]});
+ const a=candidate('mdn','developer.mozilla.org','HTTP is a stateless protocol , meaning that the server does not keep any session data between two requests, although the later addition of cookies adds state to some client-server interactions.');
+ const b=candidate('bunny','bunny.net','HTTP is also known as a stateless protocol because each connection between the client and web server is terminated after transacting. Cookies can retain session information.');
+ const r=assess([a,b],p);
+ assert.deepEqual(r.accepted_candidate_ids,['bunny','mdn']);
+ assert.equal(r.conditions[0].status,'MULTIPLE_SOURCE_AGREEMENT');
+ assert.deepEqual(r.conditions[0].supporting_candidate_ids,['bunny','mdn']);
+ assert.equal(r.semantic_truth_confirmed,false);
+ for(const text of [
+  'It is false that HTTP is a stateless protocol.',
+  'HTTP is a stateless protocol?',
+  'HTTP is a stateless protocol only if configured in a particular way.',
+  'HTTP is a stateless protocol because this description is misleading.',
+  'HTTP is also known as a stateless protocol because',
+  'HTTP is a stateless protocol because it is not a stateless protocol.'
+ ]){
+  const c=candidate('other','other.example',text,{title:claim});
+  assert.deepEqual(assess([a,c],p).accepted_candidate_ids,[],text);
+ }
+ const counter=candidate('counter','counter.example','HTTP is not a stateless protocol. The writer disputes the classification.');
+ const conflict=assess([a,b,counter],p);
+ assert.equal(conflict.conditions[0].status,'CONFLICT');
+ assert.deepEqual(conflict.conditions[0].contradicting_candidate_ids,['counter']);
+ assert.deepEqual(conflict.accepted_candidate_ids,[]);
+});

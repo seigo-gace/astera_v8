@@ -201,6 +201,10 @@ function compileQueryPlan(payload, context = {}) {
   } else {
     const baseQuery = Object.freeze({ query_id:'primary_1', class:'PRIMARY', text:providerSearchText(question) || question, domain_id:domainId, identifiers, aliases, jurisdictions });
     const reinforcement = [];
+    if(payload.result_mode==='COLLECT_ONLY'){
+      const compact=question.split(/\s+/u).filter(word=>!/^(?:is|are|was|were|a|an|the|of|to|in|on|what|which|how|does|do|please|explain)$/i.test(word)).join(' ');
+      if(compact&&compact.toLowerCase()!==question.toLowerCase())reinforcement.push({class:'ALIAS_VARIANT',text:compact});
+    }
     for (const alias of aliases) reinforcement.push({ class:'ALIAS_VARIANT', text:alias });
     for (const identifier of identifiers) reinforcement.push({ class:'IDENTIFIER_LOOKUP', text:identifier });
     // Keep the full original requirements while making the two supplemental
