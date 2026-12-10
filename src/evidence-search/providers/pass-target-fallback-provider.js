@@ -339,7 +339,10 @@ function createPassTargetFallbackProvider(options = {}) {
     // Without a domain, only a positive, publisher-specific route is sufficient
     // for this fallback; a generic token match cannot establish a specialist route.
     if (!selectedPlan.domain_lens?.id) return Object.freeze(direct.slice(0,limit));
-    const ranked=registry.select(selectedPlan,{limit,target_ids:[...ownedTargetIds],binding_required:true});
+    // Keep the established domain-only eligibility check for generic targets;
+    // actual provider execution ranks the supplied query_set as before.
+    const rankedPlan=Array.isArray(plan?.query_set)?selectedPlan:{...selectedPlan,primary_query_set:[]};
+    const ranked=registry.select(rankedPlan,{limit,target_ids:[...ownedTargetIds],binding_required:true});
     return Object.freeze([...new Set([...direct,...ranked])].slice(0,limit));
   };
 
