@@ -2,6 +2,7 @@
 
 const { secureGet } = require('./secure-http-transport');
 const { boundedMap } = require('../utils/bounded-map');
+const { classifyOfficialDocument, nodeDocumentationVersion, nodeDocumentationRoute, matchesNodeDocumentationVersion } = require('./official-document-source');
 
 const SEARCH_NAMES = new Set(['q','query','search','term','keyword','keywords','text','s','searchtext','searchterm']);
 const NOISE_TOKENS = new Set(['the','and','for','with','from','into','api','search','official','documentation','database','portal','data','public','reference','tool']);
@@ -217,6 +218,23 @@ function resolveSeedUrl(target, query) {
 }
 
 async function searchOneTarget(target, query, context, transport = secureGet, sharedSeedCache = null) {
+  const direct = nodeDocumentationRoute(target, query);
+  if (direct) {
+    const response = await fetchPage(direct.url, new Set(['nodejs.org']), context, transport);
+    const raw = response.body.toString('utf8');
+    const title = stripHtml(raw.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
+    const version = nodeDocumentationVersion(title);
+    const main = raw.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] || raw;
+    const bodyText = stripHtml(main);
+    if (classifyOfficialDocument(response.url) !== 'nodejs.org' ||
+        !new URL(response.url).pathname.endsWith('/test.html') ||
+        !matchesNodeDocumentationVersion(direct.version, version) ||
+        !/node:test|test runner/i.test(bodyText)) {
+      throw Object.assign(new Error('official document identity or version mismatch'), { code: 'OFFICIAL_DOCUMENT_IDENTITY_MISMATCH' });
+    }
+    const candidate = createCandidate({ target, url: response.url, title, bodyText, query, providerId: 'public-pass-kb-fallback' });
+    return { candidates: candidate ? [Object.freeze({ ...candidate, version, source_family_id: 'nodejs.org', retrieval_trace: Object.freeze({ ...candidate.retrieval_trace, direct_versioned_document: true, requested_version: direct.version }) })] : [], requests: 1 };
+  }
   const seed = new URL(resolveSeedUrl(target, query));
   const allowedHosts = new Set(hostVariants(seed));
   const visited = new Set();
@@ -366,6 +384,7 @@ function createPassTargetFallbackProvider(options = {}) {
           retrieval_status: state.candidates.length ? 'FOUND' : (state.failures ? 'RETRIEVAL_FAILED' : 'NOT_FOUND'),
           candidate_record_ids: Object.freeze(state.candidates.map((item) => item.canonical_record_id)),
           error_code: state.candidates.length ? null : (firstFailure?.code || null),
+          failure_codes: Object.freeze(failures.filter((item) => item.query_id === queryId).map((item) => item.code)),
           endpoint_count: targets.length,
           completed_endpoint_count: state.completed
         });

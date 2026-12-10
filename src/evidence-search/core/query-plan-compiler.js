@@ -31,6 +31,11 @@ function providerSearchText(text) {
   const normalized = normalizeText(text);
   const cves = [...new Set((normalized.match(/CVE-\d{4}-\d+/gi) || []))];
   if (cves.length) return cves.join(' ');
+  // Reuse the mixed-language query preservation fix from PR #40.
+  const multilingual = normalized
+    .replace(/\b(?:VERIFICATION_TARGET|VER|OFFICIAL|PRIMARY|COUNTER)\b/gi, ' ')
+    .replace(/\s+/g, ' ').trim();
+  if (/[^\x00-\x7f]/u.test(multilingual)) return multilingual;
   const ascii = normalized
     .replace(/VERIFICATION_TARGET/gi, ' ')
     .replace(/\b(VER|OFFICIAL|PRIMARY|COUNTER|\d{3})\b/gi, ' ')

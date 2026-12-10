@@ -1,0 +1,54 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { classifyOfficialDocument, nodeDocumentationRoute } = require('../src/evidence-search/providers/official-document-source');
+const { searchOneTarget } = require('../src/evidence-search/providers/pass-target-fallback-provider');
+const { createGeneralWebSearchProvider } = require('../src/evidence-search/providers/general-web-search-provider');
+const { normalizeProviderResult } = require('../src/evidence-search/evidence/normalizer');
+const { compileQueryPlan } = require('../src/evidence-search/core/query-plan-compiler');
+const target = { kb:'Node.js API Documentation Search', host:'nodejs.org', official_url:'https://nodejs.org/api/', target_id:'node-docs' };
+const document = (url, version='22.14.0') => ({url,status:200,headers:{'content-type':'text/html'},body:Buffer.from('<title>Test runner | Node.js v'+version+' Documentation</title><main>The node:test module provides the test runner. Test runner provides test concurrency, lifecycle hooks and assertion support in Node.js.</main>')});
+test('official identity depends on final publisher document path, not discovery route',()=>{
+  assert.equal(classifyOfficialDocument('https://nodejs.org/download/release/v22.14.0/docs/api/test.html'),'nodejs.org');
+  assert.equal(classifyOfficialDocument('https://docs.python.org/3/library/unittest.html'),'docs.python.org');
+  assert.equal(classifyOfficialDocument('https://docs.docker.com/engine/containers/run/'),'docs.docker.com');
+  assert.equal(classifyOfficialDocument('https://docs.github.com/en/actions/writing-workflows'),'docs.github.com');
+  for (const url of ['https://nodejs.org.evil.example/api/test.html','https://nodejs.org/en/blog/test','https://nodejs.org:444/api/test.html','https://docs.python.org/3/search.html','https://github.com/unknown/repo']) assert.equal(classifyOfficialDocument(url),null);
+});
+test('registered Node target fetches exact version in one secure request',async()=>{
+  const calls=[];
+  const result=await searchOneTarget(target,'Node.js v22.14.0 test runner',{},async(url,options)=>{calls.push(url);assert.deepEqual(options.allowedHosts,['nodejs.org']);return document(url);});
+  assert.deepEqual(calls,['https://nodejs.org/download/release/v22.14.0/docs/api/test.html']);
+  assert.equal(result.candidates[0].version,'22.14.0');
+  assert.equal(result.candidates[0].source_role,'OFFICIAL');
+  assert.equal(result.requests,1);
+});
+test('major version is retained and mismatched or redirected version fails closed',async()=>{
+  assert.equal(nodeDocumentationRoute(target,'Node.js 22 test runner').url,'https://nodejs.org/download/release/latest-v22.x/docs/api/test.html');
+  await assert.rejects(searchOneTarget(target,'Node.js 22 test runner',{},async()=>document('https://nodejs.org/api/test.html','24.1.0')), {code:'OFFICIAL_DOCUMENT_IDENTITY_MISMATCH'});
+  await assert.rejects(searchOneTarget(target,'Node.js 22 test runner',{},async()=>document('https://example.org/api/test.html')), {code:'OFFICIAL_DOCUMENT_IDENTITY_MISMATCH'});
+});
+test('general route retains actual page authority and partial HTTP failure',async()=>{
+  const official='https://nodejs.org/api/test.html', blocked='https://example.org/blocked';
+  const html=[official,blocked].map(url=>'<a class="result__a" href="'+url+'">Reference</a>').join('');
+  const provider=createGeneralWebSearchProvider({searchGet:async()=>({status:200,body:Buffer.from(html)}),pageGet:async url=>url===official?document(url):{url,status:403,headers:{},body:Buffer.from('')}});
+  const raw=await provider.search({query_set:[{query_id:'q',text:'test runner'}]},{});
+  const normalized=normalizeProviderResult(raw,provider);
+  assert.equal(raw.candidates[0].source_role,'OFFICIAL');
+  assert.equal(raw.candidates[0].version,'22.14.0');
+  assert.equal(raw.coverage_state,'PARTIAL_FOR_QUERY_SCOPE');
+  assert.deepEqual(normalized.query_results[0].failure_codes,['GENERAL_WEB_PAGE_HTTP_403']);
+});
+test('challenge and unrecognized markup are not mistaken for absence',async()=>{
+  for (const [html,code] of [['<form id="challenge-form"></form>','GENERAL_WEB_SEARCH_CHALLENGE'],['<html>unknown layout</html>','GENERAL_WEB_SEARCH_LAYOUT_UNRECOGNIZED']]) {
+    const provider=createGeneralWebSearchProvider({searchGet:async()=>({status:200,body:Buffer.from(html)})});
+    const result=await provider.search({query_set:[{query_id:'q',text:'Node.js test runner'}]},{});
+    assert.equal(result.query_results[0].retrieval_status,'RETRIEVAL_FAILED');
+    assert.equal(result.query_results[0].error_code,code);
+  }
+});
+test('mixed Japanese and technical query preserves terms',()=>{
+  const plan=compileQueryPlan({question:'Node.js 22 テストランナーの並列実行'});
+  assert.match(plan.primary_query_set[0].text,/テストランナーの並列実行/);
+  assert.match(plan.primary_query_set[0].text,/Node\.js 22/);
+});

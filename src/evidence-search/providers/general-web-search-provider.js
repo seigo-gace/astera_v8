@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const https = require('node:https');
 const { secureGet, resolvePublicAddress, createPinnedLookup } = require('./secure-http-transport');
 const { boundedMap } = require('../utils/bounded-map');
+const { classifyOfficialDocument, nodeDocumentationVersion } = require('./official-document-source');
 
 const SEARCH_ROUTES = Object.freeze([
   Object.freeze({
@@ -36,11 +37,11 @@ function decodeHtml(value) {
     const key = String(entity).toLowerCase();
     if (key.startsWith('#x')) {
       const code = Number.parseInt(key.slice(2), 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : match;
     }
     if (key.startsWith('#')) {
       const code = Number.parseInt(key.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : match;
     }
     return Object.hasOwn(named, key) ? named[key] : match;
   });
@@ -220,9 +221,15 @@ function extractPageRecord(response) {
   const raw = Buffer.isBuffer(response.body) ? response.body.toString('utf8') : String(response.body || '');
   const titleMatch = raw.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
   const title = stripHtml(titleMatch?.[1] || '').slice(0, 600);
-  const text = stripHtml(raw).slice(0, 12_000);
+  const main = raw.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] || raw;
+  const text = stripHtml(main).slice(0, 12_000);
   if (text.length < 80) return null;
   return Object.freeze({ title: title || response.url, text, content_type: contentType });
+}
+
+function safeErrorCode(error, fallback) {
+  const code = String(error?.code || '');
+  return /^[A-Z0-9_]{1,100}$/.test(code) ? code : fallback;
 }
 
 async function discover(query, context, searchGet) {
@@ -231,7 +238,7 @@ async function discover(query, context, searchGet) {
     try {
       const response = await searchGet(route.buildUrl(query), {
         allowedHosts: [...SEARCH_HOSTS],
-        timeoutMs: 1200,
+        timeoutMs: 2000,
         maxBytes: MAX_SEARCH_BYTES,
         maximumRedirects: 1,
         signal: context.signal,
@@ -245,8 +252,14 @@ async function discover(query, context, searchGet) {
         lastError = Object.assign(new Error(`general search route returned HTTP ${response.status}`), { code: 'GENERAL_WEB_SEARCH_HTTP_ERROR' });
         continue;
       }
-      const results = parseDuckDuckGoResults(response.body.toString('utf8'), route.engine);
+      const html = response.body.toString('utf8');
+      if (/anomaly-modal|challenge-form|captcha/i.test(html)) {
+        lastError = Object.assign(new Error('general search challenge'), { code: 'GENERAL_WEB_SEARCH_CHALLENGE' });
+        continue;
+      }
+      const results = parseDuckDuckGoResults(html, route.engine);
       if (results.length) return results;
+      if (!/no results|no more results|no-results/i.test(html)) lastError = Object.assign(new Error('unrecognized search result layout'), { code: 'GENERAL_WEB_SEARCH_LAYOUT_UNRECOGNIZED' });
     } catch (error) {
       lastError = error;
     }
@@ -269,7 +282,7 @@ function createGeneralWebSearchProvider(options = {}) {
     capabilities: Object.freeze(['GENERAL_WEB_DISCOVERY']),
     routing_terms: Object.freeze([]),
     latency_p50_ms: 800,
-    latency_p95_ms: 1500,
+    latency_p95_ms: 3500,
     maximum_cost_minor: 0,
     certified: true,
     async search(plan, context = {}) {
@@ -302,7 +315,7 @@ function createGeneralWebSearchProvider(options = {}) {
             let pending = pageCache.get(item.url);
             if (!pending) {
               pending = pageGet(item.url, {
-                timeoutMs: 1100,
+                timeoutMs: 2500,
                 maxBytes: MAX_PAGE_BYTES,
                 maximumRedirects: MAX_PAGE_REDIRECTS,
                 signal: context.signal
@@ -311,8 +324,12 @@ function createGeneralWebSearchProvider(options = {}) {
             }
             const response = await pending;
             const record = extractPageRecord(response);
-            if (!record) return null;
+            if (!record) {
+              const status = Number(response?.status || 0);
+              throw Object.assign(new Error('destination page is not usable'), { code: status >= 400 ? `GENERAL_WEB_PAGE_HTTP_${status}` : 'GENERAL_WEB_PAGE_CONTENT_INVALID' });
+            }
             const host = new URL(response.url).hostname.toLowerCase();
+            const official = classifyOfficialDocument(response.url);
             return Object.freeze({
               id: `general-web:${sha256(response.url).slice(0, 24)}`,
               canonical_record_id: response.url,
@@ -322,7 +339,8 @@ function createGeneralWebSearchProvider(options = {}) {
               source_family_id: host,
               source_id: `GENERAL_WEB:${host}`,
               capability_id: 'general-web-page-retrieval',
-              source_role: 'SECONDARY',
+              source_role: official ? 'OFFICIAL' : 'SECONDARY',
+              version: official === 'nodejs.org' ? nodeDocumentationVersion(record.title) : null,
               authority_id: host,
               publisher_id: host,
               publisher_name: host,
@@ -331,6 +349,7 @@ function createGeneralWebSearchProvider(options = {}) {
                 discovered_via: item.engine,
                 search_rank: item.rank,
                 fetched_actual_page: true,
+                authority_classification: official ? 'VERIFIED_DOCUMENT_LOCATION' : 'UNCLASSIFIED',
                 search_result_used_as_evidence: false
               }),
               fields: Object.freeze({
@@ -343,13 +362,17 @@ function createGeneralWebSearchProvider(options = {}) {
             });
           }));
           const records = fetched.filter((entry) => entry.status === 'fulfilled' && entry.value).map((entry) => entry.value);
+          const failureCodes = fetched.filter((entry) => entry.status === 'rejected').map((entry) => safeErrorCode(entry.reason, 'GENERAL_WEB_PAGE_FETCH_FAILED'));
           return Object.freeze({
             candidates: Object.freeze(records),
             query_result: Object.freeze({
               query_id: String(query.query_id),
               retrieval_status: records.length ? 'FOUND' : 'RETRIEVAL_FAILED',
               candidate_record_ids: Object.freeze(records.map((record) => record.canonical_record_id)),
-              error_code: records.length ? null : 'GENERAL_WEB_PAGE_FETCH_FAILED'
+              error_code: records.length ? null : (failureCodes[0] || 'GENERAL_WEB_PAGE_FETCH_FAILED'),
+              failure_codes: Object.freeze(failureCodes),
+              endpoint_count: selected.length,
+              completed_endpoint_count: records.length
             })
           });
         } catch (error) {
@@ -359,7 +382,7 @@ function createGeneralWebSearchProvider(options = {}) {
               query_id: String(query.query_id),
               retrieval_status: 'RETRIEVAL_FAILED',
               candidate_record_ids: Object.freeze([]),
-              error_code: String(error?.code || 'GENERAL_WEB_SEARCH_FAILED')
+              error_code: safeErrorCode(error, 'GENERAL_WEB_SEARCH_FAILED')
             })
           });
         }
@@ -370,7 +393,7 @@ function createGeneralWebSearchProvider(options = {}) {
       const queryResults = querySet.map((query) => completedByQuery.get(String(query?.query_id || '')) ||
         Object.freeze({ query_id: String(query?.query_id || ''), retrieval_status: 'RETRIEVAL_FAILED', candidate_record_ids: Object.freeze([]), error_code: 'GENERAL_WEB_QUERY_LIMIT' }));
       return Object.freeze({
-        coverage_state: querySet.length > activeQueries.length || queryResults.some((item) => item.retrieval_status === 'RETRIEVAL_FAILED')
+        coverage_state: querySet.length > activeQueries.length || queryResults.some((item) => item.retrieval_status === 'RETRIEVAL_FAILED' || item.failure_codes?.length)
           ? 'PARTIAL_FOR_QUERY_SCOPE' : 'COMPLETE_FOR_QUERY_SCOPE',
         current_watermark: new Date().toISOString(),
         candidates: Object.freeze(candidates),

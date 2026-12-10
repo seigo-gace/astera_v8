@@ -2,6 +2,7 @@
 
 const { createGeneralWebSearchProvider } = require('../src/evidence-search/providers/general-web-search-provider');
 const { normalizeProviderResult } = require('../src/evidence-search/evidence/normalizer');
+const { classifyOfficialDocument } = require('../src/evidence-search/providers/official-document-source');
 
 (async () => {
   const controller = new AbortController();
@@ -28,8 +29,8 @@ const { normalizeProviderResult } = require('../src/evidence-search/evidence/nor
     if (candidates.some((candidate) => /duckduckgo\.com/i.test(candidate.canonical_locator?.url || ''))) {
       throw new Error('search-engine result page leaked into evidence candidates');
     }
-    if (candidates.some((candidate) => candidate.source_role !== 'SECONDARY')) {
-      throw new Error('general web candidates must remain SECONDARY until authority is proven elsewhere');
+    if (candidates.some((candidate) => candidate.source_role !== (classifyOfficialDocument(candidate.canonical_locator?.url) ? 'OFFICIAL' : 'SECONDARY'))) {
+      throw new Error('general web authority classification is inconsistent');
     }
     console.log(JSON.stringify({
       status: 'FREE_GENERAL_WEB_LIVE_SEARCH_OK',

@@ -236,6 +236,10 @@ force-confirm
 - `src/evidence-search/core/bounded-scheduler.js`
 - `src/evidence-search/core/kb-target-registry.js`
 
+### Official-document acquisition correction (CU #45)
+
+The existing Node.js KB target can resolve unambiguous test-runner documentation requests directly through the same secure official-source transport, retaining explicit requested major/exact versions and checking the returned document identity/version. General Web source roles are independent of retrieval route: only known publisher-owned technical documentation paths are classified OFFICIAL after actual page retrieval; other results stay SECONDARY. This does not confirm relevance, freshness, corroboration or adoption. Search layout/challenge and page failures remain retrieval failures; bounded execution and both mandatory routes remain intact. The latency budget adjustment is a candidate engineering setting pending live measurement, not an accepted performance claim.
+
 ### Evidence measurement
 
 - `src/evidence-search/evidence/normalizer.js`
