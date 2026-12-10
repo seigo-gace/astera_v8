@@ -221,7 +221,7 @@ async function publicPageGet(rawUrl, options = {}) {
 // Preserve paragraph boundaries in collection evidence. Headings are metadata,
  // not standalone publisher assertions. Do not concatenate them with prose.
 function stripCollectionHtml(value) {
-  const body=String(value||'').replace(/<(head|nav|h[1-6]|script|style|noscript|template|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,'\n')
+  const body=String(value||'').replace(/[\r\n\t]+/g,' ').replace(/<(head|nav|h[1-6]|script|style|noscript|template|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,'\n')
     .replace(/<!--[\s\S]*?-->/g,' ')
     .replace(/<\/?(?:p|div|section|article|main|li|br|hr|blockquote|td|tr|dt|dd)\b[^>]*>/gi,'\n')
     .replace(/<[^>]+>/g,' ');
