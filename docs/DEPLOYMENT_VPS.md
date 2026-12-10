@@ -145,6 +145,8 @@ Run required live Evidence gates on the same candidate SHA where network/provide
 
 Do not treat old-SHA results as proof for the current candidate.
 
+For the Master-directed caller-AI collection contract, execute `node scripts/evidence-general-web-live-smoke.js --collection-release` on the exact candidate. It requires real relevant original pages from at least two different publisher hosts, direct registered KB adoption, both search routes attempted, and truthful partial/failure reporting. This tests acquisition, not semantic agreement; the deterministic corroboration contract is independently tested by source and signed-API regression tests. A failed required collection gate blocks deployment. The original strict complete-coverage smoke remains separately reported and is not relabeled PASS when external pages refuse access. Optional public GitHub issue discovery remains a separate diagnostic; it is not a required replacement for either route. Existing 80/95 legacy adoption rules and their tests remain unchanged.
+
 ---
 
 ## 6. Start
