@@ -214,8 +214,10 @@ function compileQueryPlan(payload, context = {}) {
     const reinforcement = [];
     for (const alias of aliases) reinforcement.push({ class:'ALIAS_VARIANT', text:alias });
     for (const identifier of identifiers) reinforcement.push({ class:'IDENTIFIER_LOOKUP', text:identifier });
-    reinforcement.push({ class:'OFFICIAL_RECORD_LOOKUP', text:question });
-    reinforcement.push({ class:'INDEPENDENT_ORIGIN_LOOKUP', text:question });
+    // Keep the full original requirements while making the two supplemental
+    // discovery intents genuinely different. Upstream canonical plans are unchanged.
+    reinforcement.push({ class:'OFFICIAL_RECORD_LOOKUP', text:domainId === 'G29' ? `${question} official API reference release notes` : question });
+    reinforcement.push({ class:'INDEPENDENT_ORIGIN_LOOKUP', text:domainId === 'G29' ? `${question} independent implementation examples compatibility` : question });
     primaryQuerySet = [baseQuery];
     reinforcementQuerySet = reinforcement.slice(0, 8).map((query, index) => Object.freeze({
       query_id:`reinforcement_${index + 1}`,

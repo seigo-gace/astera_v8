@@ -79,3 +79,13 @@ test('alternate verified edition remains diagnostic, not a contradiction of the 
   const unrestricted=await provider.search({query_set:plan.primary_query_set,conditions:[]},{});
   assert.equal(unrestricted.candidates.length,2);
 });
+
+test('technical reinforcement uses distinct discovery intents without dropping the version or topic',()=>{
+  const question='Node.js v22.14.0 test runner node:test';
+  const plan=compileQueryPlan({question,domain_lens:{id:'G29'}});
+  const queries=plan.reinforcement_query_set.map(x=>x.text);
+  assert.equal(new Set(queries).size,2);
+  assert.ok(queries.every(x=>x.includes(question)));
+  assert.ok(queries[0].includes('official API reference'));
+  assert.ok(queries[1].includes('independent implementation'));
+});
