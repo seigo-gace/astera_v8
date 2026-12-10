@@ -160,6 +160,9 @@ function compileQueryPlan(payload, context = {}) {
     throw error;
   }
 
+  if(payload.result_mode!==undefined && !['ADOPTED_EVIDENCE','COLLECT_ONLY'].includes(payload.result_mode)){
+    throw Object.assign(new Error('unsupported result_mode'),{code:'INVALID_SEARCH_REQUEST'});
+  }
   const question = normalizeText(payload.question);
   if (!question) {
     const error = new Error('question is required');
@@ -221,6 +224,7 @@ function compileQueryPlan(payload, context = {}) {
   const plan = {
     schema_version:'astera.evidence-search.query-plan.v2',
     question,
+    ...(payload.result_mode==='COLLECT_ONLY'?{result_mode:'COLLECT_ONLY'}:{}),
     domain_lens: domainLens,
     effective_as_of:String(effectiveAsOf),
     conditions,

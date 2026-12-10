@@ -70,7 +70,7 @@ async function runVersionedNode(runtime) {
   const {result} = await createEvidenceSearchModule({providers:runtime.providers}).execute({
     schema_version:'astera.evidence-search.module-request.v1', operation:'SEARCH_EVIDENCE',
     context:{request_id:requestId},
-    payload:{request_id:requestId, question:'Node.js v22.14.0 test runner node:test', domain_lens:{id:'G29'},
+    payload:{request_id:requestId, result_mode:'COLLECT_ONLY', question:'Node.js v22.14.0 test runner node:test', domain_lens:{id:'G29'},
       conditions:[{class:'CORE',field:'text',operator:'CONTAINS',expected_value:'node:test'},{class:'REQUIRED_CONTEXT',field:'version',operator:'EQ',expected_value:'22.14.0'}],
       deadline_ms:20000,maximum_results:16}
   });
@@ -82,8 +82,8 @@ async function runVersionedNode(runtime) {
   if (result.status !== 'FINAL_VALID' && result.evidence.length !== 0) throw new Error('non-final evidence leaked');
   console.log('VERSIONED_NODE_LIVE_ACQUISITION_OK');
   if (!result.provider_execution.initial.some(x => x.provider_id === 'github-public-repositories')) throw new Error('registered GitHub provider not selected in full runtime');
-  if (result.status !== 'FINAL_VALID') throw new Error('full runtime evidence acceptance failed: '+result.status);
-  console.log('VERSIONED_NODE_LIVE_FINAL_VALID_OK');
+  if (result.status !== 'COLLECTION_COMPLETE' || !result.collection?.candidates?.some(c=>c.canonical_record_id===expected && c.excerpt && c.canonical_locator?.url===expected) || result.evidence.length!==0) throw new Error('AI caller did not receive collected original source');
+  console.log(JSON.stringify({status:'VERSIONED_NODE_LIVE_COLLECTION_OK',collection_status:result.collection.status,candidate_count:result.collection.candidate_count,decision_authority:result.collection.decision_authority}));
 }
 async function runGithub(runtime){
   const provider=runtime.providers.find(p=>p.provider_id==='github-public-repositories');

@@ -2297,3 +2297,14 @@ for (const legacyCase of legacyErrorReplayCases) {
     }
   });
 }
+
+test('collection-only terminal checkpoint persists with a distinct non-adoption state',async()=>{
+ const v=await runtime();try{
+ const {job}=v.manager.begin({callerId:'collection',requestId:'collection-test'});
+ const result={status:'COLLECTION_COMPLETE',result_mode:'COLLECT_ONLY',collection:{decision_authority:'CALLER_AI',candidate_count:1,candidates:[{candidate_id:'candidate'}]},evidence:[],quality:{initial:{score_bp:null},final:{score_bp:null}},effective_as_of:'2026-12-10T00:00:00Z',query_plan_hash:'a'.repeat(64)};
+ const done=v.manager.complete(job,result);assert.equal(done.state,'COLLECTION_COMPLETE');
+ assert.equal(v.manager.readLatestValidCheckpoint(job.job_id).checkpoint.value.collection.candidate_count,1);
+ assert.equal(v.manager.begin({callerId:'collection',requestId:'collection-test'}).reusedTerminal,true);
+ assert.equal(v.store.listRecoverable().some(x=>x.job_id===job.job_id),false);
+ }finally{await cleanup(v);}
+});

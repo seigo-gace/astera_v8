@@ -35,7 +35,7 @@ function recoveryArtifactError(stage, cause) {
 }
 
 function terminalStateFromResult(status) {
-  return status === 'FINAL_VALID' ? 'FINAL_VALID' : 'REJECTED';
+  return status === 'COLLECTION_COMPLETE' ? 'COLLECTION_COMPLETE' : status === 'FINAL_VALID' ? 'FINAL_VALID' : 'REJECTED';
 }
 
 function leaseDurationForDeadline(value) {
@@ -73,7 +73,7 @@ class EvidenceJobManager {
       requestId,
       idempotencyKey: idempotencyKey || requestId
     });
-    if (job.reused && ['FINAL_VALID', 'REJECTED', 'ERROR'].includes(job.state)) {
+    if (job.reused && ['FINAL_VALID', 'COLLECTION_COMPLETE', 'REJECTED', 'ERROR'].includes(job.state)) {
       return Object.freeze({ job, reusedTerminal: true, reusedNonterminal: false });
     }
     if (!this.store.acquireLease(job.job_id, this.workerId, leaseDurationMs)) {
@@ -218,7 +218,7 @@ class EvidenceJobManager {
 
   fail(job, error, options = {}) {
     const current = this.store.readJob(job.job_id);
-    if (!current || ['FINAL_VALID', 'REJECTED', 'ERROR'].includes(current.state)) {
+    if (!current || ['FINAL_VALID', 'COLLECTION_COMPLETE', 'REJECTED', 'ERROR'].includes(current.state)) {
       return current;
     }
     const errorCode = options?.errorCode || error.code || 'EVIDENCE_SEARCH_ERROR';
@@ -330,7 +330,7 @@ class EvidenceJobManager {
       readRequired('REINFORCEMENT_COMPLETED');
     } else if (
       job.state === 'FINAL_JUDGED'
-      && stages.INITIAL_JUDGED?.status === 'REINFORCEMENT_REQUIRED'
+      && (stages.INITIAL_JUDGED?.status === 'REINFORCEMENT_REQUIRED' || (stages.INITIAL_JUDGED?.status === 'NOT_EVALUATED' && job.reinforcement_attempt_count > 0))
     ) {
       readRequired('REINFORCEMENT_COMPLETED');
     }

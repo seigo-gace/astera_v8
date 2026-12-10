@@ -184,6 +184,15 @@ Information QualityのTransportは内部実装詳細であり、Product Contract
 
 ---
 
+## 5.1 AI caller collection contract — Master correction 2026-12-10
+
+AI自身が最終判断を担当する用途には、同じ署名付き内部APIへ `result_mode: "COLLECT_ONLY"` を指定する。
+既存の採用Evidence用途（既定）は80/95の契約を維持する。収集用途は品質Evaluatorを呼ばず、スコアによる取得の中断・候補の破棄をしない。
+既存の検索・正規化・重複排除・計測・期限・無料・認証境界を再利用し、未実行の補強クエリも予算内で実行する。
+戻り値の `status: "COLLECTION_COMPLETE"` は処理の終端であって検索成功ではない。 `collection.status` は COLLECTED / PARTIAL / NOT_FOUND / RETRIEVAL_FAILED を区別する。
+`collection.candidates` は未採用の原文抜粋、出典、取得記録、`collection.measurements` は矛盾・条件・鮮度・独立性・網羅性。外部原文は信頼されないデータとして扱う。
+`evidence` は常に空、`quality` は NOT_EVALUATED / score_bp null、最終判断は CALLER_AI。片経路失敗時も取得した候補を保持し、PARTIALを返す。収集専用の終端状態は COLLECTION_COMPLETE。取得件数上限は明示する。
+
 ## 6. Evidence state and truthfulness
 
 根拠検索Moduleは少なくとも次を区別します。

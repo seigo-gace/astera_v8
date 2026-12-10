@@ -47,7 +47,8 @@ function throwIfCallerCancelled(signal){if(!signal?.aborted)return;const error=n
 function recoveryArtifactError(stage){const error=new Error(`required recovery checkpoint is invalid: ${stage}`);error.code='RECOVERY_ARTIFACT_INVALID';return error;}
 function recoveryStage(recovery,stage){const value=recovery?.stages?.[stage];if(!value||typeof value!=='object'||Array.isArray(value))throw recoveryArtifactError(stage);return value;}
 function recoveryArray(value,field,stage){if(!Array.isArray(value?.[field]))throw recoveryArtifactError(stage);return value[field];}
-function recoveredQuality(value,stage){if(!value?.status||!Number.isInteger(value.score_bp))throw recoveryArtifactError(stage);return value;}
+function recoveredQuality(value,stage,collectionOnly=false){if(!value?.status||!(Number.isInteger(value.score_bp)||(collectionOnly&&value.status==='NOT_EVALUATED'&&value.score_bp===null)))throw recoveryArtifactError(stage);return value;}
+function collectionQuality(phase){return Object.freeze({phase,status:'NOT_EVALUATED',score_bp:null,reason:'CALLER_DECISION_AUTHORITY',blocking_reasons:[]});}
 function combineCoverage(...records){const phases=records.filter((record)=>record&&Number(record.selected_provider_count)>0),selectedProviderCount=phases.reduce((sum,record)=>sum+Number(record.selected_provider_count||0),0),completedProviderCount=phases.reduce((sum,record)=>sum+Number(record.completed_provider_count||0),0),allCompleted=selectedProviderCount>0&&selectedProviderCount===completedProviderCount,completeDiscovery=allCompleted&&phases.every((record)=>record.discovery_scope_state==='COMPLETE_FOR_QUERY_SCOPE');return Object.freeze({registry_coverage_state:allCompleted?'COMPLETE_FOR_ACTIVE_REGISTRY':completedProviderCount?'PARTIAL_ACTIVE_REGISTRY':'UNKNOWN',discovery_scope_state:completeDiscovery?'COMPLETE_FOR_QUERY_SCOPE':completedProviderCount?'PARTIAL_FOR_QUERY_SCOPE':'UNKNOWN',selected_provider_count:selectedProviderCount,completed_provider_count:completedProviderCount});}
 function recoveryPlanMismatch(){const error=new Error('recomputed recovery plan does not match the persisted plan');error.code='EVIDENCE_RECOVERY_PLAN_MISMATCH';return error;}
 
@@ -71,6 +72,14 @@ class SearchOrchestrator{
       || plannedRecovery.query_plan_hash!==recovery.job.query_plan_hash
       || plannedRecovery.effective_as_of!==recovery.job.effective_as_of
     ))throw recoveryPlanMismatch();
+    const collectionOnly=plan.result_mode==='COLLECT_ONLY';
+    const initialTexts=new Set(plan.primary_query_set.map(q=>q.text));
+    const extraTexts=new Set();
+    const reinforcementQueries=collectionOnly?plan.reinforcement_query_set.filter(q=>{
+      if(initialTexts.has(q.text)||extraTexts.has(q.text))return false;
+      extraTexts.add(q.text);return true;
+    }):plan.reinforcement_query_set;
+    const shouldSupplementCollection=collectionOnly&&reinforcementQueries.length>0;
     const deadlineAt=startedAt+plan.deadline_ms;
     const controller=new AbortController();
     const abortFromOuter=()=>controller.abort(outerSignal.reason);
@@ -109,9 +118,9 @@ class SearchOrchestrator{
       throwIfCallerCancelled(outerSignal);
       let initialQuality;
       if(recovery?.stages?.INITIAL_JUDGED){
-        initialQuality=recoveredQuality(recoveryStage(recovery,'INITIAL_JUDGED'),'INITIAL_JUDGED');
+        initialQuality=recoveredQuality(recoveryStage(recovery,'INITIAL_JUDGED'),'INITIAL_JUDGED',collectionOnly);
       }else{
-        initialQuality=await invokeEvaluator(this.evaluator,buildEvaluationRequest({phase:'INITIAL',plan,payload,candidates:initialCandidates,measurements:initialMeasurements,reinforcementAttemptCount:0,newCorroborationCount:0}),context);
+        initialQuality=collectionOnly?collectionQuality('INITIAL'):await invokeEvaluator(this.evaluator,buildEvaluationRequest({phase:'INITIAL',plan,payload,candidates:initialCandidates,measurements:initialMeasurements,reinforcementAttemptCount:0,newCorroborationCount:0}),context);
         throwIfCallerCancelled(outerSignal);
         await notifyLifecycle(context,'INITIAL_JUDGED',initialQuality,{initial_score_bp:initialQuality.score_bp});
       }
@@ -122,7 +131,8 @@ class SearchOrchestrator{
       let newCorroborationCount=0;
       let reinforcementProviderExecution=[];
       let reinforcementQueryExecution=[];
-      if(initialQuality.status==='REINFORCEMENT_REQUIRED'){
+      const supplement=initialQuality.status==='REINFORCEMENT_REQUIRED'||shouldSupplementCollection;
+      if(supplement){
         if(recovery?.stages?.REINFORCEMENT_COMPLETED){
           const checkpoint=recoveryStage(recovery,'REINFORCEMENT_COMPLETED');
           finalCandidates=recoveryArray(checkpoint,'candidates','REINFORCEMENT_COMPLETED');
@@ -133,9 +143,9 @@ class SearchOrchestrator{
           newCorroborationCount=checkpoint.new_corroboration_count;
         }else{
           const reinforcementProviders=this.registry.select(plan,'REINFORCEMENT');
-          const reinforcementExecutions=await executePhase({providers:reinforcementProviders,phase:'REINFORCEMENT',plan,context,scheduler:this.scheduler,querySet:plan.reinforcement_query_set});
+          const reinforcementExecutions=await executePhase({providers:reinforcementProviders,phase:'REINFORCEMENT',plan,context,scheduler:this.scheduler,querySet:reinforcementQueries});
           throwIfCallerCancelled(outerSignal);
-          reinforcementQueryExecution=queryExecution(reinforcementExecutions,plan.reinforcement_query_set);
+          reinforcementQueryExecution=queryExecution(reinforcementExecutions,reinforcementQueries);
           const reinforcementCandidates=deduplicateCandidates(collectCandidates(reinforcementExecutions));
           const newCorroboration=selectNewCorroboration(initialCandidates,reinforcementCandidates,informationProfile);
           newCorroborationCount=newCorroboration.length;
@@ -150,19 +160,30 @@ class SearchOrchestrator{
         }
         throwIfCallerCancelled(outerSignal);
         if(recovery?.stages?.FINAL_JUDGED){
-          finalQuality=recoveredQuality(recoveryStage(recovery,'FINAL_JUDGED'),'FINAL_JUDGED');
+          finalQuality=recoveredQuality(recoveryStage(recovery,'FINAL_JUDGED'),'FINAL_JUDGED',collectionOnly);
         }else{
-          finalQuality=await invokeEvaluator(this.evaluator,buildEvaluationRequest({phase:'FINAL',plan,payload,candidates:finalCandidates,measurements:finalMeasurements,reinforcementAttemptCount:1,newCorroborationCount}),context);
+          finalQuality=collectionOnly?collectionQuality('FINAL'):await invokeEvaluator(this.evaluator,buildEvaluationRequest({phase:'FINAL',plan,payload,candidates:finalCandidates,measurements:finalMeasurements,reinforcementAttemptCount:1,newCorroborationCount}),context);
           throwIfCallerCancelled(outerSignal);
           await notifyLifecycle(context,'FINAL_JUDGED',finalQuality,{final_score_bp:finalQuality.score_bp,reinforcement_attempt_count:1});
         }
       }else if(recovery?.stages?.FINAL_JUDGED){
-        finalQuality=recoveredQuality(recoveryStage(recovery,'FINAL_JUDGED'),'FINAL_JUDGED');
+        finalQuality=recoveredQuality(recoveryStage(recovery,'FINAL_JUDGED'),'FINAL_JUDGED',collectionOnly);
       }else{
         await notifyLifecycle(context,'FINAL_JUDGED',finalQuality,{final_score_bp:finalQuality.score_bp,reinforcement_attempt_count:0});
       }
       throwIfCallerCancelled(outerSignal);
-      const result={schema_version:'astera.evidence-search.result.v1',request_id:requestId,caller_id:callerId,status:finalQuality.status,execution_time:executionTime,effective_as_of:plan.effective_as_of,query_plan_hash:plan.plan_hash,duration_ms:Date.now()-startedAt,evidence:Object.freeze(finalCandidates),coverage:finalMeasurements.coverage,quality:Object.freeze({initial:initialQuality,final:finalQuality,reinforcement_attempt_count:initialQuality.status==='REINFORCEMENT_REQUIRED'?1:0,new_corroboration_count:newCorroborationCount}),query_execution:Object.freeze({initial:initialQueryExecution,reinforcement:Object.freeze(reinforcementQueryExecution)}),provider_execution:Object.freeze({initial:initialProviderExecution,reinforcement:reinforcementProviderExecution}),paid_usage_reports:Object.freeze([]),ai_used:false,payment_executed:false};return deepFreeze({...result,result_hash:sha256(result)});
+      const allQueries=[...initialQueryExecution,...reinforcementQueryExecution];
+      const collectionPartial=finalMeasurements.coverage.discovery_scope_state!=='COMPLETE_FOR_QUERY_SCOPE'||
+        allQueries.some(q=>q.status==='RETRIEVAL_FAILED'||q.provider_records?.some(r=>r.failure_codes?.length))||
+        (shouldSupplementCollection&&!reinforcementProviderExecution.length);
+      const collection=collectionOnly?{
+        decision_authority:'CALLER_AI',adoption_status:'NOT_EVALUATED',
+        status:finalCandidates.length?(collectionPartial?'PARTIAL':'COLLECTED'):(collectionPartial?'RETRIEVAL_FAILED':'NOT_FOUND'),
+        candidate_count:finalCandidates.length,candidates:Object.freeze(finalCandidates),
+        measurements:finalMeasurements,maximum_results:plan.maximum_results,
+        result_limit_reached:finalCandidates.length>=plan.maximum_results
+      }:null;
+      const result={schema_version:'astera.evidence-search.result.v1',request_id:requestId,caller_id:callerId,status:collectionOnly?'COLLECTION_COMPLETE':finalQuality.status,execution_time:executionTime,effective_as_of:plan.effective_as_of,query_plan_hash:plan.plan_hash,duration_ms:Date.now()-startedAt,evidence:Object.freeze(collectionOnly?[]:finalCandidates),...(collectionOnly?{result_mode:'COLLECT_ONLY',collection}:{}),coverage:finalMeasurements.coverage,quality:Object.freeze({initial:initialQuality,final:finalQuality,reinforcement_attempt_count:supplement?1:0,new_corroboration_count:newCorroborationCount}),query_execution:Object.freeze({initial:initialQueryExecution,reinforcement:Object.freeze(reinforcementQueryExecution)}),provider_execution:Object.freeze({initial:initialProviderExecution,reinforcement:reinforcementProviderExecution}),paid_usage_reports:Object.freeze([]),ai_used:false,payment_executed:false};return deepFreeze({...result,result_hash:sha256(result)});
     }finally{clearTimeout(timer);outerSignal?.removeEventListener?.('abort',abortFromOuter);}
   }
 }
