@@ -251,6 +251,9 @@ The existing Node.js KB target can resolve unambiguous test-runner documentation
 
 Existing GitHub public API discovery is bound to the already registered GITHUB_PUBLIC source as a supplemental runtime target (the 663-row base is unchanged). Public issue search discovers original issue URLs, then verifies the full record through the registered HTTPS API. Issue reports remain SECONDARY and their independent lineage is not presumed. A local quota guard limits public API admission; server rate-limit responses remain authoritative. This is a technical-source supplement, not a substitute for general-web coverage or final evidence validity.
 
+### General Web discovery — production reliability
+Mwmbl's documented anonymous Web Search API v2 is a supplemental discovery route (https://developer.mwmbl.org/ and https://developer.mwmbl.org/terms/; 1,000 requests per calendar month, 1 request/s, no API key or payment). Use only the HTTPS API and retrieve destination pages through the existing public-IP-pinned transport. Search snippets never become evidence. Local pacing and server quota responses are respected; no alternate identity, authentication bypass or paid search. The existing DuckDuckGo route remains separate. Failed or incomplete discovery is preserved in diagnostics. No claim of comprehensive index coverage.
+
 ### Evidence measurement
 
 - `src/evidence-search/evidence/normalizer.js`

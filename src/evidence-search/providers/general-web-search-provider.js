@@ -20,6 +20,8 @@ const SEARCH_ROUTES = Object.freeze([
 ]);
 
 const SEARCH_HOSTS = new Set(['duckduckgo.com', 'www.duckduckgo.com', 'html.duckduckgo.com', 'lite.duckduckgo.com']);
+const MWMBL_HOST='api.mwmbl.org';
+const MWMBL_SEARCH_URL='https://api.mwmbl.org/api/v2/search/';
 const MAX_SEARCH_BYTES = 900 * 1024;
 const MAX_PAGE_BYTES = 900 * 1024;
 const MAX_PAGE_REDIRECTS = 2;
@@ -81,7 +83,7 @@ function normalizeResultUrl(rawHref) {
     try { parsed = new URL(uddg); } catch { return null; }
   }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  if (SEARCH_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  if (SEARCH_HOSTS.has(parsed.hostname.toLowerCase()) || parsed.hostname.toLowerCase()===MWMBL_HOST) return null;
   parsed.hash = '';
   return parsed.toString();
 }
@@ -118,7 +120,7 @@ function validateGeneralPageUrl(rawUrl) {
     error.code = 'GENERAL_WEB_URL_CREDENTIALS_FORBIDDEN';
     throw error;
   }
-  if (SEARCH_HOSTS.has(url.hostname.toLowerCase())) {
+  if (SEARCH_HOSTS.has(url.hostname.toLowerCase()) || url.hostname.toLowerCase()===MWMBL_HOST) {
     const error = new Error('search-engine result pages cannot be used as evidence');
     error.code = 'GENERAL_WEB_SEARCH_ENGINE_RESULT_FORBIDDEN';
     throw error;
@@ -272,9 +274,61 @@ async function discover(query, context, searchGet) {
   return Object.freeze([]);
 }
 
+
+function createMwmblDiscovery({transport=secureGet,now=Date.now,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
+  // Anonymous API's documented limits: one request/sec, 1,000/calendar month.
+  // The server is authoritative (including across processes); no API key,
+  // payment path, alternate identity or automatic retry on HTTP 429.
+  let nextStart=0,month='',localCount=0,blockedUntil=0,queue=Promise.resolve();
+  function error(code){return Object.assign(new Error(code),{code});}
+  return async function discoverMwmbl(query,context={}){
+    let release;const previous=queue;queue=new Promise(resolve=>{release=resolve;});
+    await previous;
+    try{
+      let t=now();
+      const currentMonth=new Date(t).toISOString().slice(0,7);
+      if(currentMonth!==month){month=currentMonth;localCount=0;}
+      if(context.signal?.aborted)throw error('SEARCH_CANCELLED');
+      if(t<blockedUntil||localCount>=1000)throw error('MWMBL_LOCAL_QUOTA');
+      const delay=Math.max(0,nextStart-t);
+      const budget=Number.isFinite(context.deadline_at)?context.deadline_at-t:Number(context.remaining_ms?.()||8000);
+      if(delay+150>=budget)throw error('MWMBL_BUDGET_EXHAUSTED');
+      if(delay)await wait(delay);
+      if(context.signal?.aborted)throw error('SEARCH_CANCELLED');
+      t=now();nextStart=t+1050;localCount++;
+      const url=new URL(MWMBL_SEARCH_URL);url.searchParams.set('q',query);
+      const response=await transport(url.toString(),{allowedHosts:[MWMBL_HOST],maximumRedirects:0,maxBytes:MAX_SEARCH_BYTES,
+        timeoutMs:Math.max(100,Math.min(2500,budget-delay)),signal:context.signal,cacheTtlMs:0,headers:{Accept:'application/json','User-Agent':'ASTERA-GeneralWebSearch/1.0'}});
+      if(response.status===429){
+        const retry=Number(response.headers?.['retry-after']);
+        blockedUntil=Math.max(blockedUntil,now()+Math.max(60000,Number.isFinite(retry)?retry*1000:0));
+        throw error('MWMBL_RATE_LIMIT');
+      }
+      if(response.status!==200)throw error('MWMBL_HTTP_'+response.status);
+      let data;try{data=JSON.parse(response.body.toString('utf8'));}catch{throw error('MWMBL_RESPONSE_INVALID');}
+      if(!Array.isArray(data?.results))throw error('MWMBL_RESPONSE_INVALID');
+      if(Number.isInteger(data.monthly_usage)&&Number.isInteger(data.monthly_limit)&&data.monthly_usage>=data.monthly_limit){
+        const d=new Date(now());blockedUntil=Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1);
+      }
+      const seen=new Set(),results=[];
+      for(const row of data.results){
+        if(typeof row?.url!=='string'||typeof row?.title!=='string')continue;
+        const url=normalizeResultUrl(row.url);if(!url||seen.has(url))continue;
+        const title=String(row.title).trim().slice(0,600);if(!title)continue;
+        seen.add(url);results.push(Object.freeze({engine:'MWMBL_PUBLIC_API_V2',url,title,rank:results.length+1}));
+        if(results.length>=12)break;
+      }
+      if(data.results.length&&!results.length)throw error('MWMBL_RESULTS_UNUSABLE');
+      return Object.freeze(results);
+    }finally{release();}
+  };
+}
+const defaultMwmblDiscovery=createMwmblDiscovery();
+
 function createGeneralWebSearchProvider(options = {}) {
   const searchGet = options.searchGet || secureGet;
   const pageGet = options.pageGet || publicPageGet;
+  const mwmbl=options.mwmblGet?createMwmblDiscovery({transport:options.mwmblGet,now:options.now,wait:options.wait}):options.searchGet?null:defaultMwmblDiscovery;
   const resultLimit = Math.max(1, Math.min(8, Number(options.resultLimit || 4)));
   const queryConcurrency = Math.max(1, Math.min(4, Number(options.query_concurrency || process.env.ASTERA_GENERAL_WEB_QUERY_CONCURRENCY || 4)));
   return Object.freeze({
@@ -308,11 +362,16 @@ function createGeneralWebSearchProvider(options = {}) {
         }
         try {
           if(context.signal?.aborted)throw Object.assign(new Error('search cancelled'),{code:'SEARCH_CANCELLED'});
-          const discovered = await discover(text, context, searchGet);
+          let discovered=[],discoveryFailures=[];
+          if(mwmbl)try{discovered=await mwmbl(text,context);}catch(error){discoveryFailures.push(safeErrorCode(error,'MWMBL_FAILED'));}
+          if(!discovered.length){
+            try{discovered=await discover(text,context,searchGet);}
+            catch(error){error.failure_codes=[...discoveryFailures,...(error.failure_codes||[safeErrorCode(error,'GENERAL_WEB_SEARCH_FAILED')])];throw error;}
+          }
           if (!discovered.length) {
             return Object.freeze({
               candidates: Object.freeze([]),
-              query_result: Object.freeze({ query_id: String(query.query_id), retrieval_status: 'NOT_FOUND', candidate_record_ids: Object.freeze([]), error_code: null })
+              query_result: Object.freeze({ query_id: String(query.query_id), retrieval_status: discoveryFailures.length?'RETRIEVAL_FAILED':'NOT_FOUND', candidate_record_ids: Object.freeze([]), error_code: discoveryFailures[0]||null, failure_codes:Object.freeze(discoveryFailures) })
             });
           }
           const selected = discovered.slice(0, resultLimit);
@@ -377,7 +436,7 @@ function createGeneralWebSearchProvider(options = {}) {
           const scoped = /^\d+\.\d+\.\d+$/.test(requested) && nodeRoute?.version===requested;
           const excluded = scoped ? retrieved.filter(record=>record.authority_id==='nodejs.org' && record.source_role==='OFFICIAL' && record.version && record.version!==requested) : [];
           const records = retrieved.filter(record=>!excluded.includes(record));
-          const failureCodes = fetched.filter((entry) => entry.status === 'rejected').map((entry) => safeErrorCode(entry.reason, 'GENERAL_WEB_PAGE_FETCH_FAILED'));
+          const failureCodes = [...discoveryFailures,...fetched.filter((entry) => entry.status === 'rejected').map((entry) => safeErrorCode(entry.reason, 'GENERAL_WEB_PAGE_FETCH_FAILED'))];
           return Object.freeze({
             candidates: Object.freeze(records),
             query_result: Object.freeze({
@@ -415,7 +474,7 @@ function createGeneralWebSearchProvider(options = {}) {
         current_watermark: new Date().toISOString(),
         candidates: Object.freeze(candidates),
         query_results: Object.freeze(queryResults),
-        usage: Object.freeze({ cost_minor: 0, paid: false, search_route: 'DUCKDUCKGO_NON_JS', query_concurrency: Math.min(queryConcurrency, Math.max(1, activeQueries.length)), page_cache_entries: pageCache.size })
+        usage: Object.freeze({ cost_minor: 0, paid: false, search_route: mwmbl?'MWMBL_PUBLIC_API_V2_WITH_EXISTING_DDG_FALLBACK':'DUCKDUCKGO_NON_JS', query_concurrency: Math.min(queryConcurrency, Math.max(1, activeQueries.length)), page_cache_entries: pageCache.size })
       });
     }
   });
@@ -424,6 +483,7 @@ function createGeneralWebSearchProvider(options = {}) {
 module.exports = {
   SEARCH_ROUTES,
   createGeneralWebSearchProvider,
+  createMwmblDiscovery,
   decodeHtml,
   extractPageRecord,
   normalizeResultUrl,

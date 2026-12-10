@@ -113,3 +113,20 @@ test('general web query budget preserves a counter query and reports omitted que
   assert.ok(searched.includes('counter-a'));
   assert.equal(result.coverage_state, 'PARTIAL_FOR_QUERY_SCOPE');
 });
+
+test('documented public search API uses original pages, never snippets, keys or payment',async()=>{
+ const calls=[];
+ const provider=createGeneralWebSearchProvider({mwmblGet:async(url,opts)=>{
+   calls.push(url);assert.equal(new URL(url).hostname,'api.mwmbl.org');assert.equal(new URL(url).searchParams.has('api_key'),false);assert.equal(opts.maximumRedirects,0);
+   return {status:200,headers:{},body:Buffer.from(JSON.stringify({results:[{url:'https://example.org/a',title:'Reference',content:'SNIPPET_NOT_EVIDENCE'},{url:'https://api.mwmbl.org/api/v2/search/?q=other',title:'Search engine'}],monthly_usage:1,monthly_limit:1000}))};
+ },searchGet:async()=>{throw Error('DDG should not run');},pageGet:async url=>({url,status:200,headers:{'content-type':'text/html'},body:Buffer.from('<title>Original</title><main>This is the original publisher document with enough substantive content to be retained independently of a search-engine snippet.</main>')})});
+ const result=await provider.search({query_set:[{query_id:'m1',text:'a public technical claim'}]});
+ assert.equal(calls.length,1);assert.equal(result.query_results[0].retrieval_status,'FOUND');assert.equal(result.candidates.length,1);assert.equal(result.candidates[0].retrieval_trace.discovered_via,'MWMBL_PUBLIC_API_V2');assert.doesNotMatch(result.candidates[0].excerpt,/SNIPPET_NOT_EVIDENCE/);
+});
+test('public search API obeys the per-second limit and stops on server rate limiting',async()=>{
+ const {createMwmblDiscovery}=require('../src/evidence-search/providers/general-web-search-provider');
+ let t=Date.UTC(2026,11,10),calls=[];
+ const discover=createMwmblDiscovery({now:()=>t,wait:async ms=>{t+=ms;},transport:async()=>{calls.push(t);return calls.length===2?{status:429,headers:{'retry-after':'120'}}:{status:200,headers:{},body:Buffer.from(JSON.stringify({results:[]}))};}});
+ await discover('first');await assert.rejects(discover('second'),{code:'MWMBL_RATE_LIMIT'});
+ await assert.rejects(discover('third'),{code:'MWMBL_LOCAL_QUOTA'});assert.equal(calls.length,2);assert.ok(calls[1]-calls[0]>=1000);
+});
